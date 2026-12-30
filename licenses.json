@@ -1,12 +1,6 @@
 {
   "updatedAt": "2026-12-30",
   "hashes": {
-    "0f920563157f4759a4d72c049e14f26f49c9ce8b5de2c3f39b83051452d1c373": {
-      "active": true,
-      "exp": "2027-01-29",
-      "user": "Orionlogic",
-      "maxDevices": 2
-    },
     "0dcca4ff6499b4da50d0b8c3f4c266fa13109a3f600f3012dfac357c33e6bb60": {
       "active": true,
       "exp": "2027-12-30",
