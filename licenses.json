@@ -18,6 +18,12 @@
       "exp": "2027-12-30",
       "user": "G0l3xUSD",
       "maxDevices": 2
+    },
+    "45e555b1bdcfaee82f3366027b6e1532724cc5523c404501cab67c0ecb698144": {
+      "active": true,
+      "exp": "2027-12-30",
+      "user": "petanistake79",
+      "maxDevices": 1
     }
   }
 }
