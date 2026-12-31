@@ -24,6 +24,12 @@
       "exp": "2027-01-07",
       "user": "Warisan99",
       "maxDevices": 2
+    },
+    "b27296d411dc33a1984b837bb5bb9b9a6e040b64d6a53d2b0d9ed82afa824233": {
+      "active": true,
+      "exp": "2027-12-31",
+      "user": "RizkiAnjangL",
+      "maxDevices": 2
     }
   }
 }
