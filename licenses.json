@@ -18,6 +18,12 @@
       "exp": "2027-12-31",
       "user": "Orionlogic",
       "maxDevices": 2
+    },
+    "9c9f04500b9ad5e8a1478b463154887328b36b0057d90cd0fa29eb0e5db16816": {
+      "active": true,
+      "exp": "2027-01-07",
+      "user": "Warisan99",
+      "maxDevices": 2
     }
   }
 }
