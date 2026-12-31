@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-30",
+  "updatedAt": "2026-12-31",
   "hashes": {
     "c2dc6fcf5486b9a41fefe634ff6aebf413fb74c200b36e06e472843f487945b5": {
       "active": true,
@@ -12,6 +12,12 @@
       "exp": "2027-12-30",
       "user": "petanistake79",
       "maxDevices": 1
+    },
+    "a1012a3b14bad28c5e11f3dbad81f9a6f055197e383067e4937ad0ebd04bccbe": {
+      "active": true,
+      "exp": "2027-12-31",
+      "user": "Orionlogic",
+      "maxDevices": 2
     }
   }
 }
