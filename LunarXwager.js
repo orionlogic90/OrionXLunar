@@ -7,9 +7,8 @@
         licenseGraceMs: 24 * 60 * 60 * 1000,
         rateLimitCooldownMs: 2500,
         stepDelayMs: 120,
-        wagerChance: 99.98,
-        defaultWagerCap: 5,
         maxLogs: 80,
+        maxChartPoints: 140,
         minStakeFloor: 1e-8,
         fengariUrls: [
             "https://cdn.jsdelivr.net/npm/fengari-web@0.1.4/dist/fengari-web.js",
@@ -81,10 +80,8 @@ end`;
         isRateLimited: false,
         rateLimitUntil: 0,
         runMode: "config",
-        wagerMode: false,
         aiMode: false,
         flashMode: false,
-        wagerInFlight: 0,
         fullScreenMode: true,
         theme: "light",
         selectedCurrency: CONFIG.defaultCurrency,
@@ -98,6 +95,7 @@ end`;
         flashBalance: 100,
         sessionStartBalance: 0,
         runningPeakBalance: 0,
+        profitHistory: [0],
         startTime: 0,
         elapsedBeforePauseMs: 0,
         loopTimer: null,
@@ -145,8 +143,6 @@ end`;
         },
         cfg: {
             baseBet: 0.0001,
-            wagerBaseBet: 0.0001,
-            wagerCap: CONFIG.defaultWagerCap,
             flashBalance: 100,
             aiTargetProfit: 25,
             aiStopLoss: 25,
@@ -181,6 +177,7 @@ end`;
 
     let logQueue = [];
     let logRafId = null;
+    let chartRafId = null;
     let fengariPromise = null;
 
     function toNum(v, fallback) {
@@ -254,8 +251,97 @@ end`;
         updateTimerDisplay();
     }
 
-    function getWagerCap() {
-        return Math.max(1, Math.min(20, Math.floor(toNum(bot.cfg.wagerCap, CONFIG.defaultWagerCap))));
+    function renderProfitChart() {
+        chartRafId = null;
+        const canvas = document.getElementById("oxd-chart");
+        if (!canvas) return;
+        const dpr = Math.min(2, window.devicePixelRatio || 1);
+        const w = canvas.clientWidth || 340;
+        const h = canvas.clientHeight || 116;
+        if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
+            canvas.width = Math.floor(w * dpr);
+            canvas.height = Math.floor(h * dpr);
+        }
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        ctx.save();
+        ctx.scale(dpr, dpr);
+        ctx.clearRect(0, 0, w, h);
+
+        const data = bot.profitHistory && bot.profitHistory.length ? bot.profitHistory : [0];
+        const minV = Math.min(0, ...data);
+        const maxV = Math.max(0, ...data);
+        const span = Math.max(1e-8, maxV - minV);
+        const padX = 2;
+        const padY = 10;
+        const plotW = Math.max(1, w - padX * 2);
+        const plotH = Math.max(1, h - padY * 2);
+
+        const toY = v => padY + ((maxV - v) / span) * plotH;
+        const zeroY = toY(0);
+
+        const isDark = bot.theme === "dark";
+        ctx.strokeStyle = isDark ? "rgba(148,163,184,0.28)" : "rgba(71,85,105,0.25)";
+        ctx.lineWidth = 1;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.moveTo(padX, zeroY);
+        ctx.lineTo(w - padX, zeroY);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        const lastVal = data[data.length - 1];
+        const strokeColor = lastVal >= 0 ? "#10B981" : "#EF4444";
+        const fillColor = lastVal >= 0 ? "rgba(16,185,129,0.18)" : "rgba(239,68,68,0.18)";
+
+        const pts = data.map((v, i) => {
+            const x = data.length === 1 ? padX + plotW : padX + (i / (data.length - 1)) * plotW;
+            return [x, toY(v)];
+        });
+
+        ctx.beginPath();
+        pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+        ctx.lineTo(pts[pts.length - 1][0], zeroY);
+        ctx.lineTo(pts[0][0], zeroY);
+        ctx.closePath();
+        ctx.fillStyle = fillColor;
+        ctx.fill();
+
+        ctx.beginPath();
+        pts.forEach(([x, y], i) => (i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y)));
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 2.2;
+        ctx.lineJoin = "round";
+        ctx.stroke();
+
+        const [lx, ly] = pts[pts.length - 1];
+        ctx.beginPath();
+        ctx.arc(lx, ly, 3.6, 0, Math.PI * 2);
+        ctx.fillStyle = strokeColor;
+        ctx.fill();
+
+        const meta = document.getElementById("oxd-chart-meta");
+        if (meta) {
+            const sign = lastVal >= 0 ? "+" : "-";
+            meta.textContent = `${sign}${Math.abs(lastVal).toFixed(2)}`;
+            meta.style.color = strokeColor;
+        }
+        ctx.restore();
+    }
+
+    function scheduleChartRender() {
+        if (!chartRafId) {
+            chartRafId = requestAnimationFrame(renderProfitChart);
+        }
+    }
+
+    function pushProfitPoint(val) {
+        if (!Array.isArray(bot.profitHistory)) bot.profitHistory = [0];
+        bot.profitHistory.push(Number(val.toFixed(8)));
+        if (bot.profitHistory.length > CONFIG.maxChartPoints) {
+            bot.profitHistory.shift();
+        }
+        scheduleChartRender();
     }
 
     function parseChanceArray(raw) {
@@ -629,6 +715,7 @@ end`;
         panel.setAttribute("data-theme", t);
         const sel = document.getElementById("acc-theme");
         if (sel && sel.value !== t) sel.value = t;
+        scheduleChartRender();
     }
 
     function loadConfig() {
@@ -639,7 +726,7 @@ end`;
             if (typeof p.fullScreenMode === "boolean") bot.fullScreenMode = p.fullScreenMode;
             if (typeof p.theme === "string" && ["light", "dark", "blue"].includes(p.theme)) bot.theme = p.theme;
             if (typeof p.currency === "string") bot.selectedCurrency = p.currency.toLowerCase();
-            if (typeof p.runMode === "string" && ["config", "lua", "wager", "ai"].includes(p.runMode)) bot.runMode = p.runMode;
+            if (typeof p.runMode === "string" && ["config", "lua", "ai"].includes(p.runMode)) bot.runMode = p.runMode;
             if (typeof p.flashMode === "boolean") bot.flashMode = p.flashMode;
             if (typeof p.licenseKey === "string") bot.licenseKey = p.licenseKey;
             if (typeof p.licenseStatus === "string") bot.licenseStatus = p.licenseStatus;
@@ -648,8 +735,6 @@ end`;
             if (typeof p.licenseVerifiedAt === "number") bot.licenseVerifiedAt = p.licenseVerifiedAt;
             if (p.cfg) {
                 bot.cfg.baseBet = Math.max(CONFIG.minStakeFloor, toNum(p.cfg.baseBet, 0.0001));
-                bot.cfg.wagerBaseBet = Math.max(CONFIG.minStakeFloor, toNum(p.cfg.wagerBaseBet, bot.cfg.baseBet));
-                bot.cfg.wagerCap = Math.max(1, Math.min(20, Math.floor(toNum(p.cfg.wagerCap, CONFIG.defaultWagerCap))));
                 bot.cfg.flashBalance = Math.max(0, toNum(p.cfg.flashBalance, 100));
                 bot.flashBalance = bot.cfg.flashBalance;
                 bot.cfg.aiTargetProfit = Math.max(0, toNum(p.cfg.aiTargetProfit, 25));
@@ -848,6 +933,8 @@ end`;
                 bot.maxLossStreak = 0;
                 bot.maxProfit = 0;
                 bot.maxDrop = 0;
+                bot.profitHistory = [0];
+                scheduleChartRender();
                 updateStatsDisplay();
                 return null;
             });
@@ -1226,7 +1313,6 @@ end`;
             const el = document.getElementById(id);
             if (el) el.textContent = v;
         };
-        const cap = getWagerCap();
         const elapsedSec = Math.max(0.1, getElapsedMs() / 1000);
         const bps = bot.stats.rolls ? (bot.stats.rolls / elapsedSec).toFixed(1) : "0.0";
         const sign = bot.stats.profit >= 0 ? "+" : "-";
@@ -1239,19 +1325,16 @@ end`;
         const ddPct = getDrawdownFromPeakPct();
         const peakVal = bot.runningPeakBalance > 0 ? bot.runningPeakBalance : balNow;
 
-        const arrTag = !bot.luaMode && !bot.wagerMode && !bot.aiMode && isChanceArrayActive()
+        const arrTag = !bot.luaMode && !bot.aiMode && isChanceArrayActive()
             ? ` [${(bot.chanceArrayIdx % bot.cfg.chanceArray.length) + 1}/${bot.cfg.chanceArray.length}]`
             : "";
-        const modeTag = bot.wagerMode
-            ? `WAGER ${bot.wagerInFlight}/${cap}`
-            : (bot.aiMode ? `AI ${bot.aiRegime}` : (bot.luaMode ? "LUA" : "CFG"));
+        const modeTag = bot.aiMode ? `AI ${bot.aiRegime}` : (bot.luaMode ? "LUA" : "CFG");
         set("dice-last-roll", `${bot.lastRoll} (${bot.lastChance.toFixed(2)}%${arrTag} · ${modeTag})`);
         set("st-balance", `${balNow.toFixed(8)} ${currLabel}`);
         set("st-profit", `${sign}${Math.abs(bot.stats.profit).toFixed(8)} ${currLabel} (${profitSign}${Math.abs(profitPct).toFixed(2)}%)`);
         set("st-wagered", `${bot.stats.wagered.toFixed(8)} ${currLabel} (${wagerPct.toFixed(2)}%)`);
         set("st-lsws", `${bot.lossStreak}/${bot.winStreak}`);
         set("st-speed", `${bps} b/s`);
-        set("wg-inflight", `${bot.wagerInFlight} / ${cap}`);
         set("ai-base-val", `${(bot.aiBaseBet || computeAiBaseBet()).toFixed(8)} ${currLabel}`);
         set("ai-tp-val", `${toNum(bot.cfg.aiTargetProfit, 0).toFixed(2)}% (${getAiTargetAmount().toFixed(4)} ${currLabel})`);
         set("ai-sl-val", `${toNum(bot.cfg.aiStopLoss, 0).toFixed(2)}% (${getAiStopLossAmount().toFixed(4)} ${currLabel})`);
@@ -1268,13 +1351,11 @@ end`;
         const bStart = document.getElementById("p-start");
         const bPause = document.getElementById("p-pause");
         const bStop = document.getElementById("p-stop");
-        const bWStart = document.getElementById("wg-start");
-        const bWStop = document.getElementById("wg-stop");
         const bAStart = document.getElementById("ai-start");
         const bAStop = document.getElementById("ai-stop");
         if (st) {
             const baseLabel = running
-                ? (bot.isPaused ? "PAUSED" : (bot.isRateLimited ? "LIMIT" : (bot.wagerMode ? "WAGER" : (bot.aiMode ? "AI" : "RUN"))))
+                ? (bot.isPaused ? "PAUSED" : (bot.isRateLimited ? "LIMIT" : (bot.aiMode ? "AI" : "RUN")))
                 : "STOP";
             st.textContent = baseLabel;
             st.style.color = running ? (bot.isPaused || bot.isRateLimited ? "#FBBF24" : "#34D399") : "#FCA5A5";
@@ -1282,8 +1363,6 @@ end`;
         if (bStart) bStart.disabled = running && !bot.isPaused;
         if (bPause) bPause.disabled = !running;
         if (bStop) bStop.disabled = !running;
-        if (bWStart) bWStart.disabled = running && !bot.isPaused;
-        if (bWStop) bWStop.disabled = !running || !bot.wagerMode;
         if (bAStart) bAStart.disabled = running && !bot.isPaused;
         if (bAStop) bAStop.disabled = !running || !bot.aiMode;
         updateStatsDisplay();
@@ -1295,7 +1374,6 @@ end`;
         bot.isRunning = false;
         bot.isPaused = false;
         bot.isRateLimited = false;
-        bot.wagerMode = false;
         bot.aiMode = false;
         bot.busy = false;
         setHeaderNote("");
@@ -1339,91 +1417,6 @@ end`;
             return true;
         }
         return false;
-    }
-
-    function fireSingleWagerBet() {
-        if (!bot.isRunning || !bot.wagerMode || bot.isPaused || !hasActiveLicenseForCurrentUser()) return;
-        if (bot.isRateLimited && Date.now() < bot.rateLimitUntil) return;
-        if (bot.isRateLimited) {
-            bot.isRateLimited = false;
-            setHeaderNote(`wager ${getWagerCap()}x`);
-            toggleStartStop(true);
-        }
-
-        const virtualAmount = Math.max(CONFIG.minStakeFloor, toNum(bot.cfg.wagerBaseBet, 0.0001));
-        const apiAmount = bot.flashMode ? 0 : virtualAmount;
-        const condition = "below";
-        const chance = CONFIG.wagerChance;
-        const target = chanceToTarget(chance, condition);
-        const currency = String(bot.selectedCurrency || CONFIG.defaultCurrency).toLowerCase();
-
-        bot.lastChance = chance;
-        bot.wagerInFlight++;
-        updateStatsDisplay();
-
-        gqlRequest(DICE_BET_MUTATION, {
-            amount: apiAmount,
-            target,
-            condition,
-            currency,
-            identifier: randomIdentifier(21)
-        }).then(({ ok, status, json }) => {
-            if (isRateLimitError(status, json)) {
-                triggerRateLimitResume(CONFIG.rateLimitCooldownMs);
-                return;
-            }
-            const roll = ok && json && json.data && json.data.diceRoll;
-            if (!roll) {
-                const errMsg = String((json && json.errors && json.errors[0] && json.errors[0].message) || ("HTTP " + status)).slice(0, 32);
-                upsertLogRow("werr_" + (++bot.seq), bot.seq, "W-ERR", virtualAmount.toFixed(4), "-", chance.toFixed(2) + "%", errMsg, "loss");
-                return;
-            }
-            const { isWin, pnl } = evaluateRollOutcome(roll, virtualAmount, chance, condition);
-            const rollNum = roll.state && roll.state.result !== undefined ? Number(roll.state.result).toFixed(2) : "-";
-
-            bot.lastRoll = rollNum;
-            bot.stats.rolls++;
-            bot.stats.wagered += virtualAmount;
-            bot.stats.profit += pnl;
-            if (isWin) {
-                bot.stats.wins++;
-                bot.winStreak++;
-                bot.lossStreak = 0;
-                if (bot.winStreak > bot.maxWinStreak) bot.maxWinStreak = bot.winStreak;
-            } else {
-                bot.stats.losses++;
-                bot.lossStreak++;
-                bot.winStreak = 0;
-                if (bot.lossStreak > bot.maxLossStreak) bot.maxLossStreak = bot.lossStreak;
-            }
-            adjustActiveBalance(pnl);
-
-            const seq = ++bot.seq;
-            const label = (pnl >= 0 ? "+" : "-") + Math.abs(pnl).toFixed(4);
-            upsertLogRow("w_" + seq, seq, "WAGER", virtualAmount.toFixed(4), rollNum, chance.toFixed(2) + "%", label, isWin ? "win" : "loss");
-        }).catch(err => {
-            upsertLogRow("wnet_" + (++bot.seq), bot.seq, "W-NET", "-", "-", chance.toFixed(2) + "%", (err && err.message) || "fetch err", "loss");
-        }).finally(() => {
-            bot.wagerInFlight = Math.max(0, bot.wagerInFlight - 1);
-            updateStatsDisplay();
-            if (bot.isRunning && bot.wagerMode && !bot.isPaused) {
-                if (checkProfitStopLimits()) return;
-                pumpWagerQueue();
-            }
-        });
-    }
-
-    function pumpWagerQueue() {
-        if (!bot.isRunning || !bot.wagerMode || bot.isPaused) return;
-        if (bot.isRateLimited && Date.now() < bot.rateLimitUntil) {
-            if (bot.loopTimer) clearTimeout(bot.loopTimer);
-            bot.loopTimer = setTimeout(pumpWagerQueue, 300);
-            return;
-        }
-        const cap = getWagerCap();
-        while (bot.isRunning && bot.wagerMode && !bot.isPaused && bot.wagerInFlight < cap) {
-            fireSingleWagerBet();
-        }
     }
 
     function streakMatches(reqCount, reqType) {
@@ -1488,12 +1481,12 @@ end`;
 
     function scheduleNextRoll(delayMs) {
         if (bot.loopTimer) clearTimeout(bot.loopTimer);
-        if (!bot.isRunning || bot.isPaused || bot.wagerMode) return;
+        if (!bot.isRunning || bot.isPaused) return;
         bot.loopTimer = setTimeout(stepDice, delayMs);
     }
 
     async function stepDice() {
-        if (!bot.isRunning || bot.isPaused || bot.wagerMode || bot.busy || !hasActiveLicenseForCurrentUser()) return;
+        if (!bot.isRunning || bot.isPaused || bot.busy || !hasActiveLicenseForCurrentUser()) return;
         if (!getAuthToken()) {
             stopBotNow("missing token");
             return;
@@ -1564,6 +1557,7 @@ end`;
             const drop = bot.maxProfit - bot.stats.profit;
             if (drop > bot.maxDrop) bot.maxDrop = drop;
 
+            pushProfitPoint(bot.stats.profit);
             adjustActiveBalance(pnl);
 
             let modeTag;
@@ -1621,6 +1615,7 @@ end`;
             panel.style.width = "480px";
             panel.style.height = "min(760px, calc(100vh - 32px))";
         }
+        scheduleChartRender();
     }
 
     function bindDrag(panel, handle) {
@@ -1659,36 +1654,36 @@ end`;
             const st = document.createElement("style");
             st.id = "m3-dice-style";
             st.textContent = `
-                #BotConsole.m3-panel { --bg:#F4F6FA; --surface:#FFFFFF; --surface-2:#EEF2FF; --border:#DCE2EC; --text:#0F172A; --muted:#475569; --hdr:#1E293B; --hdr-text:#F8FAFC; --accent:#4F46E5; --accent-soft:#EEF2FF; --live-bg:linear-gradient(135deg,#FFFFFF 0%,#EEF2FF 100%); --live-border:#C7D2FE; --input-bg:#FFFFFF; position:fixed; inset:0; width:100vw; height:100dvh; max-width:none; display:flex; flex-direction:column; background:var(--bg); color:var(--text); border:none; border-radius:0; font-family:Roboto,"Google Sans",Inter,system-ui,sans-serif; font-size:12px; z-index:999999; box-shadow:0 12px 36px rgba(15,23,42,.22); overflow:hidden; touch-action:manipulation; }
+                #BotConsole.m3-panel { --bg:#F4F6FA; --surface:#FFFFFF; --surface-2:#EEF2FF; --border:#DCE2EC; --text:#0F172A; --muted:#475569; --hdr:#1E293B; --hdr-text:#F8FAFC; --accent:#4F46E5; --accent-soft:#EEF2FF; --live-bg:linear-gradient(135deg,#FFFFFF 0%,#EEF2FF 100%); --live-border:#C7D2FE; --input-bg:#FFFFFF; position:fixed; inset:0; width:100vw; height:100dvh; max-width:none; display:flex; flex-direction:column; background:var(--bg); color:var(--text); border:none; border-radius:0; font-family:Roboto,"Google Sans",Inter,system-ui,sans-serif; font-size:13px; z-index:999999; box-shadow:0 12px 36px rgba(15,23,42,.22); overflow:hidden; touch-action:manipulation; }
                 #BotConsole.m3-panel[data-theme="dark"] { --bg:#111318; --surface:#1A1D24; --surface-2:#232832; --border:#2E3440; --text:#E6EAF2; --muted:#9AA4B8; --hdr:#161920; --hdr-text:#F1F5F9; --accent:#60A5FA; --accent-soft:#1E293B; --live-bg:linear-gradient(135deg,#1A1D24 0%,#1E2634 100%); --live-border:#2E3B52; --input-bg:#111318; }
                 #BotConsole.m3-panel[data-theme="blue"] { --bg:#EBF2FA; --surface:#FFFFFF; --surface-2:#DCE8F7; --border:#B8CCE4; --text:#0B1F3A; --muted:#35527A; --hdr:#0F3D75; --hdr-text:#F8FAFC; --accent:#005FB8; --accent-soft:#DCE8F7; --live-bg:linear-gradient(135deg,#FFFFFF 0%,#DCE8F7 100%); --live-border:#9EC0E6; --input-bg:#FFFFFF; }
                 #BotConsole.m3-panel:not(.is-full) { border:1px solid var(--border); border-radius:10px; }
                 .m3-topappbar { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:10px 14px; background:var(--hdr); color:var(--hdr-text); border-bottom:1px solid rgba(255,255,255,.1); cursor:move; user-select:none; flex-shrink:0; }
                 .m3-app-left { display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0; }
-                .m3-title { color:var(--hdr-text); font-weight:700; font-size:13px; letter-spacing:.2px; }
-                .m3-status { font-size:11px; font-weight:700; }
-                .m3-meta-tag { color:rgba(248,250,252,.78); font-size:11px; }
-                .m3-timer { color:#93C5FD; font-size:11px; font-weight:700; font-variant-numeric:tabular-nums; padding:2px 6px; border-radius:5px; background:rgba(255,255,255,.1); }
+                .m3-title { color:var(--hdr-text); font-weight:700; font-size:13.5px; letter-spacing:.2px; }
+                .m3-status { font-size:11.5px; font-weight:700; }
+                .m3-meta-tag { color:rgba(248,250,252,.78); font-size:11.5px; }
+                .m3-timer { color:#93C5FD; font-size:11.5px; font-weight:700; font-variant-numeric:tabular-nums; padding:2px 6px; border-radius:5px; background:rgba(255,255,255,.1); }
                 .m3-app-right { display:flex; align-items:center; gap:6px; flex-shrink:0; }
-                .m3-chip { display:none; padding:3px 8px; border-radius:6px; font-size:10.5px; font-weight:700; white-space:nowrap; }
+                .m3-chip { display:none; padding:3px 8px; border-radius:6px; font-size:11px; font-weight:700; white-space:nowrap; }
                 .m3-chip.show { display:inline-flex; align-items:center; }
                 .m3-chip.warn { background:#FEF3C7; color:#92400E; border:1px solid #F59E0B; }
-                .m3-icon-btn { min-width:36px; height:32px; padding:0 10px; background:rgba(255,255,255,.14); color:var(--hdr-text); border:1px solid rgba(255,255,255,.22); border-radius:7px; font-size:11px; font-weight:600; cursor:pointer; }
-                .m3-snackbar { position:fixed; left:50%; bottom:20px; transform:translate(-50%,16px); opacity:0; pointer-events:none; padding:10px 18px; border-radius:8px; font-size:12px; font-weight:600; z-index:1000000; transition:opacity .18s ease, transform .18s ease; white-space:nowrap; box-shadow:0 8px 24px rgba(15,23,42,.25); }
+                .m3-icon-btn { min-width:36px; height:32px; padding:0 10px; background:rgba(255,255,255,.14); color:var(--hdr-text); border:1px solid rgba(255,255,255,.22); border-radius:7px; font-size:11.5px; font-weight:600; cursor:pointer; }
+                .m3-snackbar { position:fixed; left:50%; bottom:20px; transform:translate(-50%,16px); opacity:0; pointer-events:none; padding:10px 18px; border-radius:8px; font-size:12.5px; font-weight:600; z-index:1000000; transition:opacity .18s ease, transform .18s ease; white-space:nowrap; box-shadow:0 8px 24px rgba(15,23,42,.25); }
                 .m3-snackbar.show { opacity:1; transform:translate(-50%,0); }
                 .m3-snackbar.ok { background:#065F46; color:#ECFDF5; border:1px solid #10B981; }
                 .m3-snackbar.err { background:#991B1B; color:#FEF2F2; border:1px solid #EF4444; }
                 .m3-snackbar.info { background:#1E293B; color:#F8FAFC; border:1px solid #60A5FA; }
-                .m3-tabs { display:flex; background:var(--surface); border-bottom:1px solid var(--border); flex-shrink:0; }
-                .m3-tabs button { flex:1; height:42px; background:none; border:none; color:var(--muted); font-weight:600; font-size:11px; cursor:pointer; position:relative; padding:0 3px; }
+                .m3-tabs { display:flex; background:var(--surface); border-bottom:1px solid var(--border); flex-shrink:0; overflow-x:auto; }
+                .m3-tabs button { flex:1; min-width:60px; height:44px; background:none; border:none; color:var(--muted); font-weight:600; font-size:12.5px; cursor:pointer; position:relative; padding:0 4px; white-space:nowrap; }
                 .m3-tabs button.active { color:var(--accent); background:var(--accent-soft); }
                 .m3-tabs button.active::after { content:""; position:absolute; left:0; right:0; bottom:0; height:3px; background:var(--accent); }
                 #bot-body { flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
                 .m3-page { flex:1; min-height:0; display:flex; flex-direction:column; gap:10px; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:12px; }
                 .m3-card { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:11px 13px; flex-shrink:0; box-shadow:0 1px 2px rgba(15,23,42,.04); }
                 .m3-toggle-row { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px 13px; }
-                .m3-mode-bar { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; }
-                .m3-mode-btn { height:34px; border:1px solid var(--border); border-radius:7px; background:var(--surface); color:var(--muted); font-size:11px; font-weight:700; cursor:pointer; }
+                .m3-mode-bar { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; }
+                .m3-mode-btn { height:36px; border:1px solid var(--border); border-radius:7px; background:var(--surface); color:var(--muted); font-size:12px; font-weight:700; cursor:pointer; }
                 .m3-mode-btn.active { background:var(--accent); color:#FFFFFF; border-color:var(--accent); }
                 .m3-switch { position:relative; width:46px; height:24px; flex-shrink:0; }
                 .m3-switch input { opacity:0; width:0; height:0; }
@@ -1698,20 +1693,24 @@ end`;
                 .m3-switch input:checked + .m3-slider:before { transform:translateX(22px); }
                 .m3-live-card { padding:12px 14px; background:var(--live-bg); border-color:var(--live-border); display:flex; justify-content:space-between; align-items:center; gap:12px; }
                 .m3-live-card b { font-size:16px; color:var(--accent); font-variant-numeric:tabular-nums; }
-                .m3-kpi { display:flex; flex-direction:column; gap:6px; font-size:12px; }
+                .m3-kpi { display:flex; flex-direction:column; gap:8px; font-size:14.5px; line-height:1.4; font-weight:700; }
                 .m3-kpi > div { display:flex; justify-content:space-between; gap:12px; }
-                .m3-kpi span { color:var(--muted); }
-                .m3-kpi b { color:var(--text); font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:right; }
+                .m3-kpi span { color:var(--muted); font-weight:700; }
+                .m3-kpi b { color:var(--text); font-weight:700; font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:right; }
+                .m3-chart-card { padding:6px 6px 8px; display:flex; flex-direction:column; gap:5px; flex-shrink:0; }
+                .m3-chart-hdr { display:flex; justify-content:space-between; align-items:center; padding:0 4px; font-size:12px; font-weight:700; color:var(--muted); }
+                .m3-chart-hdr b { font-variant-numeric:tabular-nums; }
+                #oxd-chart { width:100%; height:116px; display:block; border-radius:8px; background:var(--surface-2); }
                 .m3-btn-row { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; flex-shrink:0; }
-                .m3-btn { height:40px; border:none; border-radius:8px; font-weight:700; font-size:12px; cursor:pointer; }
+                .m3-btn { height:42px; border:none; border-radius:8px; font-weight:700; font-size:13.5px; cursor:pointer; white-space:nowrap; }
                 .m3-btn:disabled { opacity:.42; cursor:not-allowed; }
                 .m3-filled-ok { background:#0D9488; color:#FFFFFF; }
                 .m3-tonal-warn { background:#FEF3C7; color:#92400E; border:1px solid #FCD34D; }
                 .m3-filled-err { background:#DC2626; color:#FFFFFF; }
                 .m3-filled-pri { background:var(--accent); color:#FFFFFF; }
                 .m3-tonal-sec { background:var(--hdr); color:var(--hdr-text); }
-                .m3-log-card { flex:1; min-height:190px; display:flex; flex-direction:column; background:var(--surface); border:1px solid var(--border); border-radius:10px; overflow:hidden; }
-                .m3-log-hdr, .m3-log-row { display:grid; grid-template-columns:34px 56px 56px 46px 54px minmax(0,1fr); gap:5px; padding:7px 9px; font-size:10.5px; font-variant-numeric:tabular-nums; align-items:center; }
+                .m3-log-card { flex:1; min-height:180px; display:flex; flex-direction:column; background:var(--surface); border:1px solid var(--border); border-radius:10px; overflow:hidden; }
+                .m3-log-hdr, .m3-log-row { display:grid; grid-template-columns:38px 76px 86px 56px 66px minmax(0,1fr); gap:6px; padding:8px 9px; font-size:14px; line-height:1.4; font-variant-numeric:tabular-nums; align-items:center; }
                 .m3-log-hdr { background:var(--surface-2); color:var(--muted); font-weight:700; border-bottom:1px solid var(--border); flex-shrink:0; }
                 .m3-log { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; }
                 .m3-log-row { border-bottom:1px solid var(--border); }
@@ -1720,21 +1719,22 @@ end`;
                 .m3-log-row.win { color:#15803D; background:rgba(21,128,61,.08); font-weight:600; }
                 .m3-log-row.loss { color:#DC2626; background:rgba(220,38,38,.08); font-weight:600; }
                 .m3-log-row.info { color:var(--muted); }
-                .m3-section { color:var(--muted); font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.5px; margin:2px 0; }
+                @media (max-width:420px) {
+                    .m3-log-hdr, .m3-log-row { grid-template-columns:34px 72px 80px 52px 62px minmax(0,1fr); gap:4px; padding:7px 7px; font-size:13.5px; }
+                }
+                .m3-section { color:var(--muted); font-size:11.5px; font-weight:700; text-transform:uppercase; letter-spacing:.5px; margin:2px 0; }
                 .m3-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
-                .m3-field { display:flex; flex-direction:column; gap:4px; color:var(--muted); font-size:11px; font-weight:600; }
-                .m3-field input, .m3-field select, .m3-field textarea { width:100%; box-sizing:border-box; background:var(--input-bg); color:var(--text); border:1px solid var(--border); border-radius:8px; font-size:13px; }
-                .m3-field input:disabled, .m3-field input[readonly] { opacity:.75; background:var(--surface-2); cursor:not-allowed; }
-                .m3-field input, .m3-field select { height:40px; padding:0 11px; }
-                .m3-field textarea { min-height:280px; padding:10px 11px; font-family:ui-monospace,Consolas,monospace; font-size:11.5px; line-height:1.45; resize:vertical; }
-                .m3-check { display:flex; align-items:center; gap:8px; color:var(--text); font-size:12px; font-weight:600; cursor:pointer; }
+                .m3-field { display:flex; flex-direction:column; gap:4px; color:var(--muted); font-size:13px; font-weight:600; }
+                .m3-field input, .m3-field select, .m3-field textarea { width:100%; box-sizing:border-box; background:var(--input-bg); color:var(--text); border:1px solid var(--border); border-radius:8px; font-size:15px; }
+                .m3-field input, .m3-field select { height:44px; padding:0 11px; }
+                .m3-field textarea { min-height:180px; padding:10px 11px; font-family:ui-monospace,Consolas,monospace; font-size:13px; line-height:1.45; resize:vertical; }
+                .m3-check { display:flex; align-items:center; gap:8px; color:var(--text); font-size:13px; font-weight:600; cursor:pointer; }
                 .m3-check input { width:18px; height:18px; }
-                .m3-lic-row { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; font-size:12px; }
-                .m3-lic-badge { padding:3px 9px; border-radius:6px; font-size:10.5px; font-weight:700; }
+                .m3-lic-row { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px; font-size:13px; }
+                .m3-lic-badge { padding:3px 9px; border-radius:6px; font-size:11.5px; font-weight:700; }
                 .m3-lic-badge.ok { background:#DCFCE7; color:#15803D; }
                 .m3-lic-badge.err { background:#FEE2E2; color:#B91C1C; }
                 .m3-lic-badge.idle { background:var(--surface-2); color:var(--muted); }
-                .m3-lua-note { color:var(--muted); font-size:11px; line-height:1.45; }
             `;
             (document.head || document.body).appendChild(st);
         }
@@ -1763,7 +1763,6 @@ end`;
                     <button id="oxd-tab-main" class="active" type="button">Main</button>
                     <button id="oxd-tab-ai" type="button">AI</button>
                     <button id="oxd-tab-cfg" type="button">Config</button>
-                    <button id="oxd-tab-wager" type="button">Wager</button>
                     <button id="oxd-tab-lua" type="button">Lua</button>
                     <button id="oxd-tab-acc" type="button">Account</button>
                 </div>
@@ -1771,11 +1770,10 @@ end`;
                     <div class="m3-mode-bar" id="p-mode-bar">
                         <button class="m3-mode-btn" data-mode="config" type="button">Config</button>
                         <button class="m3-mode-btn" data-mode="lua" type="button">Lua</button>
-                        <button class="m3-mode-btn" data-mode="wager" type="button">Wager</button>
                         <button class="m3-mode-btn" data-mode="ai" type="button">AI Autopilot</button>
                     </div>
                     <div class="m3-card m3-live-card">
-                        <span style="color:var(--muted);font-weight:600;">Last Roll</span>
+                        <span style="color:var(--muted);font-weight:700;">Last Roll</span>
                         <b id="dice-last-roll">-</b>
                     </div>
                     <div class="m3-card m3-kpi">
@@ -1784,6 +1782,10 @@ end`;
                         <div><span>Wager</span><b id="st-wagered">0.00000000 USDT (0.00%)</b></div>
                         <div><span>Ls/ws</span><b id="st-lsws">0/0</b></div>
                         <div><span>Speed</span><b id="st-speed">0.0 b/s</b></div>
+                    </div>
+                    <div class="m3-card m3-chart-card">
+                        <div class="m3-chart-hdr"><span>Profit Curve</span><b id="oxd-chart-meta">+0.00</b></div>
+                        <canvas id="oxd-chart"></canvas>
                     </div>
                     <div class="m3-btn-row">
                         <button id="p-start" class="m3-btn m3-filled-ok" type="button">START</button>
@@ -1829,30 +1831,12 @@ end`;
                                 <input id="jp-lock-rolls" type="number" step="1" min="1" value="${bot.cfg.jpLockRolls}">
                             </label>
                         </div>
-                        <div class="m3-lic-row" style="margin-top:12px;margin-bottom:4px;">
-                            <span>Auto Basebet</span>
-                            <b id="ai-base-val">0.00000000 USDT</b>
-                        </div>
-                        <div class="m3-lic-row" style="margin-bottom:4px;">
-                            <span>Target Profit %</span>
-                            <b id="ai-tp-val">0.00% (0.0000 USDT)</b>
-                        </div>
-                        <div class="m3-lic-row" style="margin-bottom:4px;">
-                            <span>Stop Loss %</span>
-                            <b id="ai-sl-val">0.00% (0.0000 USDT)</b>
-                        </div>
-                        <div class="m3-lic-row" style="margin-bottom:4px;">
-                            <span>Peak / DD</span>
-                            <b id="ai-peak-val">0.0000 USDT (DD 0.00%)</b>
-                        </div>
-                        <div class="m3-lic-row" style="margin-bottom:4px;">
-                            <span>JP Mode</span>
-                            <b id="ai-jpmode-val">DIRECTED</b>
-                        </div>
-                        <div class="m3-lic-row" style="margin-bottom:0;">
-                            <span>Regime</span>
-                            <b id="ai-regime-val">INIT</b>
-                        </div>
+                        <div class="m3-lic-row" style="margin-top:12px;margin-bottom:4px;"><span>Auto Basebet</span><b id="ai-base-val">0.00000000 USDT</b></div>
+                        <div class="m3-lic-row" style="margin-bottom:4px;"><span>Target Profit %</span><b id="ai-tp-val">0.00% (0.0000 USDT)</b></div>
+                        <div class="m3-lic-row" style="margin-bottom:4px;"><span>Stop Loss %</span><b id="ai-sl-val">0.00% (0.0000 USDT)</b></div>
+                        <div class="m3-lic-row" style="margin-bottom:4px;"><span>Peak / DD</span><b id="ai-peak-val">0.0000 USDT (DD 0.00%)</b></div>
+                        <div class="m3-lic-row" style="margin-bottom:4px;"><span>JP Mode</span><b id="ai-jpmode-val">DIRECTED</b></div>
+                        <div class="m3-lic-row" style="margin-bottom:0;"><span>Regime</span><b id="ai-regime-val">INIT</b></div>
                     </div>
                     <div class="m3-btn-row" style="grid-template-columns:repeat(2,minmax(0,1fr));">
                         <button id="ai-start" class="m3-btn m3-filled-ok" type="button">START AI</button>
@@ -1870,35 +1854,19 @@ end`;
                     <div class="m3-section">Flash Balance &amp; Base</div>
                     <div class="m3-card">
                         <div class="m3-grid">
-                            <label class="m3-field">Flash Mode Balance
-                                <input id="dc-flash-bal" type="number" step="0.01" min="0" value="${bot.cfg.flashBalance}">
-                            </label>
-                            <label class="m3-field">Basebet
-                                <input id="dc-basebet" type="number" step="0.00000001" min="0.00000001" value="${bot.cfg.baseBet}">
-                            </label>
+                            <label class="m3-field">Flash Mode Balance <input id="dc-flash-bal" type="number" step="0.01" min="0" value="${bot.cfg.flashBalance}"></label>
+                            <label class="m3-field">Basebet <input id="dc-basebet" type="number" step="0.00000001" min="0.00000001" value="${bot.cfg.baseBet}"></label>
                         </div>
                     </div>
                     <div class="m3-section">Chance Array, Random &amp; Min/Max</div>
                     <div class="m3-card">
                         <div class="m3-grid">
-                            <label class="m3-field">Chance Fixed (%)
-                                <input id="dc-chance" type="number" step="0.01" min="0.01" max="98" value="${bot.cfg.chance}">
-                            </label>
-                            <label class="m3-field">Chance Min (%)
-                                <input id="dc-chance-min" type="number" step="0.5" min="0.01" max="98" value="${bot.cfg.chanceMin}">
-                            </label>
-                            <label class="m3-field">Chance Max (%)
-                                <input id="dc-chance-max" type="number" step="0.5" min="0.01" max="98" value="${bot.cfg.chanceMax}">
-                            </label>
-                            <label class="m3-field" style="grid-column:1 / -1;">Chance Array (0 = pakai Min-Max)
-                                <input id="dc-chance-arr" type="text" placeholder="1,2,3,4,5 atau 0" value="${bot.cfg.chanceArrayRaw}">
-                            </label>
-                            <label class="m3-field">Min Bet (0=off)
-                                <input id="dc-minbet" type="number" step="0.00000001" min="0" value="${bot.cfg.minBet}">
-                            </label>
-                            <label class="m3-field">Max Bet (0=off)
-                                <input id="dc-maxbet" type="number" step="0.00000001" min="0" value="${bot.cfg.maxBet}">
-                            </label>
+                            <label class="m3-field">Chance Fixed (%) <input id="dc-chance" type="number" step="0.01" min="0.01" max="98" value="${bot.cfg.chance}"></label>
+                            <label class="m3-field">Chance Min (%) <input id="dc-chance-min" type="number" step="0.5" min="0.01" max="98" value="${bot.cfg.chanceMin}"></label>
+                            <label class="m3-field">Chance Max (%) <input id="dc-chance-max" type="number" step="0.5" min="0.01" max="98" value="${bot.cfg.chanceMax}"></label>
+                            <label class="m3-field" style="grid-column:1 / -1;">Chance Array (0 = pakai Min-Max) <input id="dc-chance-arr" type="text" placeholder="1,2,3,4,5 atau 0" value="${bot.cfg.chanceArrayRaw}"></label>
+                            <label class="m3-field">Min Bet (0=off) <input id="dc-minbet" type="number" step="0.00000001" min="0" value="${bot.cfg.minBet}"></label>
+                            <label class="m3-field">Max Bet (0=off) <input id="dc-maxbet" type="number" step="0.00000001" min="0" value="${bot.cfg.maxBet}"></label>
                             <label class="m3-field">Condition
                                 <select id="dc-condition">
                                     <option value="random">Random (Over/Under)</option>
@@ -1906,107 +1874,41 @@ end`;
                                     <option value="below">Roll Under (Below)</option>
                                 </select>
                             </label>
-                            <label class="m3-check" style="margin-top:16px;">
-                                <input id="dc-rand-chance" type="checkbox" ${bot.cfg.randomChance ? "checked" : ""}>
-                                <span>Random Chance Min-Max</span>
-                            </label>
+                            <label class="m3-check" style="margin-top:16px;"><input id="dc-rand-chance" type="checkbox" ${bot.cfg.randomChance ? "checked" : ""}><span>Random Chance Min-Max</span></label>
                         </div>
                     </div>
                     <div class="m3-section">If Loss &amp; Streak Trigger</div>
                     <div class="m3-card">
                         <div class="m3-grid">
-                            <label class="m3-field">If Loss
-                                <select id="dc-loss-act">
-                                    <option value="increase">Increase %</option>
-                                    <option value="reset">Reset</option>
-                                </select>
-                            </label>
-                            <label class="m3-field">Loss Increase %
-                                <input id="dc-loss-pct" type="number" step="1" min="0" value="${bot.cfg.onLossPct}">
-                            </label>
-                            <label class="m3-field">If Loss Active On (Modulo Streak)
-                                <input id="dc-loss-streak-req" type="number" step="1" min="0" value="${bot.cfg.lossStreakReq}">
-                            </label>
-                            <label class="m3-field">Loss Streak Type
-                                <select id="dc-loss-streak-type">
-                                    <option value="loss">Loss Streak</option>
-                                    <option value="win">Win Streak</option>
-                                </select>
-                            </label>
+                            <label class="m3-field">If Loss <select id="dc-loss-act"><option value="increase">Increase %</option><option value="reset">Reset</option></select></label>
+                            <label class="m3-field">Loss Increase % <input id="dc-loss-pct" type="number" step="1" min="0" value="${bot.cfg.onLossPct}"></label>
+                            <label class="m3-field">If Loss Active On (Modulo Streak) <input id="dc-loss-streak-req" type="number" step="1" min="0" value="${bot.cfg.lossStreakReq}"></label>
+                            <label class="m3-field">Loss Streak Type <select id="dc-loss-streak-type"><option value="loss">Loss Streak</option><option value="win">Win Streak</option></select></label>
                         </div>
                     </div>
                     <div class="m3-section">If Win &amp; Streak Trigger</div>
                     <div class="m3-card">
                         <div class="m3-grid">
-                            <label class="m3-field">If Win
-                                <select id="dc-win-act">
-                                    <option value="reset">Reset</option>
-                                    <option value="increase">Increase %</option>
-                                </select>
-                            </label>
-                            <label class="m3-field">Win Increase %
-                                <input id="dc-win-pct" type="number" step="1" min="0" value="${bot.cfg.onWinPct}">
-                            </label>
-                            <label class="m3-field">If Win Active On (Modulo Streak)
-                                <input id="dc-win-streak-req" type="number" step="1" min="0" value="${bot.cfg.winStreakReq}">
-                            </label>
-                            <label class="m3-field">Win Streak Type
-                                <select id="dc-win-streak-type">
-                                    <option value="win">Win Streak</option>
-                                    <option value="loss">Loss Streak</option>
-                                </select>
-                            </label>
+                            <label class="m3-field">If Win <select id="dc-win-act"><option value="reset">Reset</option><option value="increase">Increase %</option></select></label>
+                            <label class="m3-field">Win Increase % <input id="dc-win-pct" type="number" step="1" min="0" value="${bot.cfg.onWinPct}"></label>
+                            <label class="m3-field">If Win Active On (Modulo Streak) <input id="dc-win-streak-req" type="number" step="1" min="0" value="${bot.cfg.winStreakReq}"></label>
+                            <label class="m3-field">Win Streak Type <select id="dc-win-streak-type"><option value="win">Win Streak</option><option value="loss">Loss Streak</option></select></label>
                         </div>
                     </div>
                     <div class="m3-section">Reset &amp; Limits</div>
                     <div class="m3-card">
                         <div class="m3-grid">
-                            <label class="m3-field">Reset Basebet On Every Profit (0=off)
-                                <input id="dc-rst-profit" type="number" step="0.0001" min="0" value="${bot.cfg.resetBaseOnProfit}">
-                            </label>
-                            <label class="m3-field">Target Profit (0=off)
-                                <input id="dc-tp" type="number" step="0.0001" min="0" value="${bot.cfg.targetProfit}">
-                            </label>
-                            <label class="m3-field">Stop Loss (0=off)
-                                <input id="dc-sl" type="number" step="0.0001" min="0" value="${bot.cfg.stopLoss}">
-                            </label>
+                            <label class="m3-field">Reset Basebet On Every Profit (0=off) <input id="dc-rst-profit" type="number" step="0.0001" min="0" value="${bot.cfg.resetBaseOnProfit}"></label>
+                            <label class="m3-field">Target Profit (0=off) <input id="dc-tp" type="number" step="0.0001" min="0" value="${bot.cfg.targetProfit}"></label>
+                            <label class="m3-field">Stop Loss (0=off) <input id="dc-sl" type="number" step="0.0001" min="0" value="${bot.cfg.stopLoss}"></label>
                         </div>
                     </div>
                     <button id="dc-save" class="m3-btn m3-tonal-sec" type="button">SAVE SETTINGS</button>
                 </div>
-                <div class="m3-page" id="oxd-page-wager" style="display:none;">
-                    <div class="m3-section">Wager Flatbet (Fire &amp; Forget)</div>
-                    <div class="m3-card">
-                        <div class="m3-grid">
-                            <label class="m3-field">Chance (Locked)
-                                <input id="wg-chance" type="text" value="99.98%" readonly disabled>
-                            </label>
-                            <label class="m3-field">In-Flight Cap (1-20)
-                                <input id="wg-cap" type="number" step="1" min="1" max="20" value="${getWagerCap()}">
-                            </label>
-                            <label class="m3-field" style="grid-column:1 / -1;">Basebet (Flatbet)
-                                <input id="wg-basebet" type="number" step="0.00000001" min="0.00000001" value="${bot.cfg.wagerBaseBet}">
-                            </label>
-                        </div>
-                        <div class="m3-lic-row" style="margin-top:12px;margin-bottom:0;">
-                            <span>Active In-Flight</span>
-                            <b id="wg-inflight">0 / ${getWagerCap()}</b>
-                        </div>
-                    </div>
-                    <div class="m3-btn-row" style="grid-template-columns:repeat(2,minmax(0,1fr));">
-                        <button id="wg-start" class="m3-btn m3-filled-ok" type="button">START WAGER</button>
-                        <button id="wg-stop" class="m3-btn m3-filled-err" type="button" disabled>STOP WAGER</button>
-                    </div>
-                </div>
                 <div class="m3-page" id="oxd-page-lua" style="display:none;">
                     <div class="m3-section">Fengari Lua 5.3 Script</div>
                     <div class="m3-card">
-                        <label class="m3-field">Script (empty = use JS Config)
-                            <textarea id="lua-script" spellcheck="false"></textarea>
-                        </label>
-                        <div class="m3-lua-note" style="margin-top:8px;">
-                            Globals: <code>balance</code>, <code>profit</code>, <code>currentprofit</code>, <code>partialprofit</code>, <code>win</code>, <code>previousbet</code>, <code>nextbet</code>, <code>chance</code>, <code>bethigh</code>, <code>bets</code>, <code>wins</code>, <code>losses</code>, <code>info</code>. Functions: <code>dobet()</code>, <code>stop()</code>, <code>stopifwin()</code>, <code>print()</code>, <code>getbalance()</code>, <code>resetpartialprofit()</code>, <code>resetstats()</code>, <code>resetseed()</code>, <code>calcfibo()</code>.
-                        </div>
+                        <label class="m3-field">Script (empty = use JS Config) <textarea id="lua-script" spellcheck="false"></textarea></label>
                     </div>
                     <div class="m3-btn-row" style="grid-template-columns:repeat(3,minmax(0,1fr));">
                         <button id="lua-load" class="m3-btn m3-filled-pri" type="button">LOAD LUA</button>
@@ -2017,13 +1919,7 @@ end`;
                 <div class="m3-page" id="oxd-page-acc" style="display:none;">
                     <div class="m3-section">Appearance</div>
                     <div class="m3-card">
-                        <label class="m3-field">Theme
-                            <select id="acc-theme">
-                                <option value="light">Light</option>
-                                <option value="dark">Dark</option>
-                                <option value="blue">Blue</option>
-                            </select>
-                        </label>
+                        <label class="m3-field">Theme <select id="acc-theme"><option value="light">Light</option><option value="dark">Dark</option><option value="blue">Blue</option></select></label>
                     </div>
                     <div class="m3-section">API &amp; Currency</div>
                     <div class="m3-card">
@@ -2033,21 +1929,14 @@ end`;
                         </div>
                         <div class="m3-lic-row" style="margin-top:10px;margin-bottom:0;">
                             <span>User: <b id="acc-user-val">Not synced</b></span>
-                            <button id="acc-sync-btn" class="m3-btn m3-filled-pri" type="button" style="padding:0 14px;height:34px;">VALIDATE &amp; SYNC</button>
+                            <button id="acc-sync-btn" class="m3-btn m3-filled-pri" type="button" style="padding:0 14px;height:36px;">VALIDATE &amp; SYNC</button>
                         </div>
                     </div>
                     <div class="m3-section">License Check</div>
                     <div class="m3-card">
-                        <div class="m3-lic-row">
-                            <span>Status</span>
-                            <span id="acc-lic-status" class="m3-lic-badge idle">UNVERIFIED</span>
-                        </div>
-                        <div class="m3-lic-row">
-                            <span id="acc-lic-exp" style="color:var(--muted);font-size:11px;">Exp: -</span>
-                        </div>
-                        <label class="m3-field" style="margin-bottom:10px;">License Key
-                            <input id="acc-license-key" type="text" placeholder="Enter license key" value="${bot.licenseKey}">
-                        </label>
+                        <div class="m3-lic-row"><span>Status</span><span id="acc-lic-status" class="m3-lic-badge idle">UNVERIFIED</span></div>
+                        <div class="m3-lic-row"><span id="acc-lic-exp" style="color:var(--muted);font-size:11.5px;">Exp: -</span></div>
+                        <label class="m3-field" style="margin-bottom:10px;">License Key <input id="acc-license-key" type="text" placeholder="Enter license key" value="${bot.licenseKey}"></label>
                         <button id="acc-verify-lic" class="m3-btn m3-tonal-sec" type="button" style="width:100%;">VERIFY LICENSE</button>
                     </div>
                 </div>
@@ -2057,6 +1946,7 @@ end`;
         applyTheme(panel);
         applyPanelLayout(panel);
         updateLicenseBadge();
+        scheduleChartRender();
 
         const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
         setVal("ai-profile", bot.cfg.aiProfile);
@@ -2098,7 +1988,7 @@ end`;
         document.querySelectorAll("#p-mode-bar .m3-mode-btn").forEach(btn => {
             btn.onclick = () => {
                 const mode = btn.getAttribute("data-mode");
-                if (!["config", "lua", "wager", "ai"].includes(mode)) return;
+                if (!["config", "lua", "ai"].includes(mode)) return;
                 bot.runMode = mode;
                 syncModeButtons();
                 saveConfig(false);
@@ -2114,7 +2004,7 @@ end`;
                 if (bot.flashMode) bot.flashBalance = Math.max(0, toNum(bot.cfg.flashBalance, 100));
                 if (!bot.isRunning) bot.aiBaseBet = computeAiBaseBet();
                 saveConfig(false);
-                setHeaderNote(bot.isRunning ? (bot.wagerMode ? `wager ${bot.cfg.wagerCap}x` : (bot.aiMode ? `ai ${bot.aiRegime}` : (bot.luaMode ? "lua pure" : ""))) : "");
+                setHeaderNote(bot.isRunning ? (bot.aiMode ? `ai ${bot.aiRegime}` : (bot.luaMode ? "lua pure" : "")) : "");
                 toggleStartStop(bot.isRunning);
                 updateStatsDisplay();
                 showToast("Config updated", "info");
@@ -2159,7 +2049,6 @@ end`;
             { btn: document.getElementById("oxd-tab-main"), page: document.getElementById("oxd-page-main") },
             { btn: document.getElementById("oxd-tab-ai"), page: document.getElementById("oxd-page-ai") },
             { btn: document.getElementById("oxd-tab-cfg"), page: document.getElementById("oxd-page-cfg") },
-            { btn: document.getElementById("oxd-tab-wager"), page: document.getElementById("oxd-page-wager") },
             { btn: document.getElementById("oxd-tab-lua"), page: document.getElementById("oxd-page-lua") },
             { btn: document.getElementById("oxd-tab-acc"), page: document.getElementById("oxd-page-acc") }
         ];
@@ -2169,6 +2058,7 @@ end`;
                     x.btn.classList.toggle("active", x === t);
                     x.page.style.display = x === t ? "flex" : "none";
                 });
+                if (t.page.id === "oxd-page-main") scheduleChartRender();
             };
         });
 
@@ -2227,28 +2117,6 @@ end`;
                     return;
                 }
                 await syncUserInfo();
-                updateStatsDisplay();
-            };
-        }
-
-        const wgCapEl = document.getElementById("wg-cap");
-        const wgBaseEl = document.getElementById("wg-basebet");
-        if (wgCapEl) {
-            wgCapEl.onchange = () => {
-                bot.cfg.wagerCap = Math.max(1, Math.min(20, Math.floor(toNum(wgCapEl.value, CONFIG.defaultWagerCap))));
-                wgCapEl.value = bot.cfg.wagerCap;
-                saveConfig(false);
-                updateStatsDisplay();
-                if (bot.isRunning && bot.wagerMode && !bot.isPaused) {
-                    setHeaderNote(`wager ${bot.cfg.wagerCap}x`);
-                    pumpWagerQueue();
-                }
-            };
-        }
-        if (wgBaseEl) {
-            wgBaseEl.onchange = () => {
-                bot.cfg.wagerBaseBet = Math.max(CONFIG.minStakeFloor, toNum(wgBaseEl.value, 0.0001));
-                saveConfig(false);
                 updateStatsDisplay();
             };
         }
@@ -2344,9 +2212,10 @@ end`;
             const startBal = getActiveBalance();
             bot.sessionStartBalance = startBal;
             bot.runningPeakBalance = startBal;
+            bot.profitHistory = [0];
+            scheduleChartRender();
             bot.stats = { rolls: 0, wins: 0, losses: 0, wagered: 0, profit: 0, rateHits: 0 };
             bot.seq = 0;
-            bot.wagerMode = false;
             bot.luaMode = false;
             bot.aiMode = true;
             bot.recentWindow = [];
@@ -2389,65 +2258,13 @@ end`;
             stepDice();
         };
 
-        const startWagerSession = async () => {
-            if (bot.isRunning && !bot.isPaused) {
-                showToast("Bot already running", "info");
-                return;
-            }
-            if (!(await ensureSessionLicenseGuard())) return;
-            if (bot.flashMode) bot.flashBalance = Math.max(0, toNum(bot.cfg.flashBalance, 100));
-
-            bot.cfg.wagerBaseBet = Math.max(CONFIG.minStakeFloor, toNum(wgBaseEl ? wgBaseEl.value : bot.cfg.wagerBaseBet, 0.0001));
-            bot.cfg.wagerCap = Math.max(1, Math.min(20, Math.floor(toNum(wgCapEl ? wgCapEl.value : bot.cfg.wagerCap, CONFIG.defaultWagerCap))));
-            if (wgCapEl) wgCapEl.value = bot.cfg.wagerCap;
-            bot.runMode = "wager";
-            syncModeButtons();
-            saveConfig(false);
-
-            logQueue = [];
-            const logBox = document.getElementById("p-logs");
-            if (logBox) logBox.innerHTML = "";
-
-            const startBal = getActiveBalance();
-            bot.sessionStartBalance = startBal;
-            bot.runningPeakBalance = startBal;
-            bot.stats = { rolls: 0, wins: 0, losses: 0, wagered: 0, profit: 0, rateHits: 0 };
-            bot.seq = 0;
-            bot.wagerInFlight = 0;
-            bot.wagerMode = true;
-            bot.aiMode = false;
-            bot.luaMode = false;
-            bot.winStreak = 0;
-            bot.lossStreak = 0;
-            bot.maxWinStreak = 0;
-            bot.maxLossStreak = 0;
-            bot.lastChance = CONFIG.wagerChance;
-            bot.lastRoll = "-";
-            bot.elapsedBeforePauseMs = 0;
-            bot.startTime = Date.now();
-            bot.isRunning = true;
-            bot.isPaused = false;
-            bot.isRateLimited = false;
-            bot.rateLimitUntil = 0;
-            startTimerTick();
-            setHeaderNote(`wager ${bot.cfg.wagerCap}x`);
-            toggleStartStop(true);
-            pumpWagerQueue();
-        };
-
         document.getElementById("ai-start").onclick = startAiSession;
         document.getElementById("ai-stop").onclick = () => stopBotNow("ai stopped");
-        document.getElementById("wg-start").onclick = startWagerSession;
-        document.getElementById("wg-stop").onclick = () => stopBotNow("wager stopped");
 
         document.getElementById("p-start").onclick = async () => {
             if (bot.isRunning && !bot.isPaused) {
                 setHeaderNote("already start", "warn");
                 showToast("Bot already start", "info");
-                return;
-            }
-            if (bot.runMode === "wager") {
-                await startWagerSession();
                 return;
             }
             if (bot.runMode === "ai") {
@@ -2467,9 +2284,10 @@ end`;
             const startBal = getActiveBalance();
             bot.sessionStartBalance = startBal;
             bot.runningPeakBalance = startBal;
+            bot.profitHistory = [0];
+            scheduleChartRender();
             bot.stats = { rolls: 0, wins: 0, losses: 0, wagered: 0, profit: 0, rateHits: 0 };
             bot.luaPartialProfit = 0;
-            bot.wagerMode = false;
             bot.aiMode = false;
             bot.seq = 0;
             bot.winStreak = 0;
@@ -2530,13 +2348,8 @@ end`;
             } else {
                 bot.startTime = Date.now();
                 startTimerTick();
-                if (bot.wagerMode) {
-                    setHeaderNote(`wager ${bot.cfg.wagerCap}x`);
-                    pumpWagerQueue();
-                } else {
-                    setHeaderNote(bot.aiMode ? `ai ${bot.aiRegime}` : (bot.luaMode ? "lua pure" : ""));
-                    scheduleNextRoll(CONFIG.stepDelayMs);
-                }
+                setHeaderNote(bot.aiMode ? `ai ${bot.aiRegime}` : (bot.luaMode ? "lua pure" : ""));
+                scheduleNextRoll(CONFIG.stepDelayMs);
             }
             toggleStartStop(true);
         };
