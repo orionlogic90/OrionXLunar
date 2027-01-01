@@ -30,12 +30,6 @@
       "exp": "2027-12-31",
       "user": "RizkiAnjangL",
       "maxDevices": 2
-    },
-    "187801ba9d9e2b8add633aced145316237e71ecf5414abaaefac3ebecc1e5b84": {
-      "active": true,
-      "exp": "2027-01-31",
-      "user": "orionlogic",
-      "maxDevices": 2
     }
   }
 }
