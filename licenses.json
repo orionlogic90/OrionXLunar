@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-12-31",
+  "updatedAt": "2027-01-01",
   "hashes": {
     "c2dc6fcf5486b9a41fefe634ff6aebf413fb74c200b36e06e472843f487945b5": {
       "active": true,
@@ -29,6 +29,12 @@
       "active": true,
       "exp": "2027-12-31",
       "user": "RizkiAnjangL",
+      "maxDevices": 2
+    },
+    "187801ba9d9e2b8add633aced145316237e71ecf5414abaaefac3ebecc1e5b84": {
+      "active": true,
+      "exp": "2027-01-31",
+      "user": "orionlogic",
       "maxDevices": 2
     }
   }
