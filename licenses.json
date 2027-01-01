@@ -36,12 +36,6 @@
       "exp": "2027-01-31",
       "user": "orionlogic",
       "maxDevices": 2
-    },
-    "de02f7936e22e8d8a4755e663b609b4c70ea271c02108c19d67ef826f37af5d8": {
-      "active": true,
-      "exp": "2027-01-31",
-      "user": "orionlogic",
-      "maxDevices": 2
     }
   }
 }
