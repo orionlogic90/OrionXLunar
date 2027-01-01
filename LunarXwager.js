@@ -1,9 +1,8 @@
 (function () {
-    // Configuration for GraphQL endpoint, license verification, pacing, default wager cap, and Fengari CDN fallbacks
     const CONFIG = {
         graphqlUrl: window.location.origin + "/_api/graphql",
         defaultCurrency: "usdt",
-        storageKey: "orion_x_dice_v8",
+        storageKey: "orion_x_dice_v9_ai_flash",
         licenseUrl: "https://raw.githubusercontent.com/orionlogic90/OrionXLunar/refs/heads/main/licenses.json",
         licenseGraceMs: 24 * 60 * 60 * 1000,
         rateLimitCooldownMs: 2500,
@@ -16,6 +15,28 @@
             "https://cdn.jsdelivr.net/npm/fengari-web@0.1.4/dist/fengari-web.js",
             "https://unpkg.com/fengari-web@0.1.4/dist/fengari-web.js"
         ]
+    };
+
+    const JP_REGIMES = {
+        BUFFER: {
+            chances: [55, 50, 45],
+            mults: [1.0, 1.15, 1.3],
+            holdRolls: 1,
+            cooldownOnExit: 4
+        },
+        HUNT: {
+            chances: [10, 5, 2, 1, 0.5],
+            mults: [1.0, 1.25, 1.6, 2.1, 0.75],
+            holdRolls: 2,
+            missStepMult: 1.15,
+            cooldownOnExit: 6
+        },
+        LOCK: {
+            chances: [49.5, 35],
+            mults: [0.5, 0.5],
+            holdRolls: 1,
+            cooldownOnExit: 3
+        }
     };
 
     const DEFAULT_LUA = `basebet = 0.0001
@@ -59,7 +80,10 @@ end`;
         isPaused: false,
         isRateLimited: false,
         rateLimitUntil: 0,
+        runMode: "config",
         wagerMode: false,
+        aiMode: false,
+        flashMode: false,
         wagerInFlight: 0,
         fullScreenMode: true,
         theme: "light",
@@ -68,10 +92,16 @@ end`;
         licenseKey: "",
         licenseStatus: "UNVERIFIED",
         licenseExp: "",
+        licenseAllowedUsers: [],
         licenseVerifiedAt: 0,
         realBalance: 0,
+        flashBalance: 100,
+        sessionStartBalance: 0,
+        runningPeakBalance: 0,
         startTime: 0,
+        elapsedBeforePauseMs: 0,
         loopTimer: null,
+        timerInterval: null,
         toastTimer: null,
         seq: 0,
         busy: false,
@@ -90,6 +120,15 @@ end`;
         maxDrop: 0,
         lastProfitResetMark: 0,
         chanceArrayIdx: 0,
+        recentWindow: [],
+        aiBaseBet: 0,
+        aiRegime: "INIT",
+        jpRegime: "BUFFER",
+        jpCooldownRolls: 0,
+        jpLockRolls: 0,
+        jpHoldCounter: 0,
+        jpMissClimb: 1.0,
+        jpIdx: { BUFFER: 0, HUNT: 0, LOCK: 0 },
         luaMode: false,
         luaEngine: null,
         luaStopIfWin: false,
@@ -108,6 +147,14 @@ end`;
             baseBet: 0.0001,
             wagerBaseBet: 0.0001,
             wagerCap: CONFIG.defaultWagerCap,
+            flashBalance: 100,
+            aiTargetProfit: 25,
+            aiStopLoss: 25,
+            aiBasePct: 0.12,
+            aiProfile: "jackpot",
+            jpBufferEnterPct: 0.5,
+            jpBufferExitPct: 2.0,
+            jpLockRolls: 8,
             chance: 49.5,
             randomChance: true,
             chanceMin: 35,
@@ -143,6 +190,68 @@ end`;
 
     function clamp(x, lo, hi) {
         return Math.max(lo, Math.min(hi, x));
+    }
+
+    function getActiveBalance() {
+        return bot.flashMode ? Math.max(0, toNum(bot.flashBalance, 0)) : Math.max(0, toNum(bot.realBalance, 0));
+    }
+
+    function adjustActiveBalance(delta) {
+        if (bot.flashMode) {
+            bot.flashBalance = Math.max(0, Number((bot.flashBalance + delta).toFixed(8)));
+        } else {
+            bot.realBalance = Math.max(0, Number((bot.realBalance + delta).toFixed(8)));
+        }
+        if (bot.isRunning) {
+            const bal = getActiveBalance();
+            if (bal > bot.runningPeakBalance) bot.runningPeakBalance = bal;
+        }
+    }
+
+    function getDrawdownFromPeakPct() {
+        const bal = getActiveBalance();
+        const peak = bot.runningPeakBalance > 0 ? bot.runningPeakBalance : bal;
+        if (peak <= 0) return 0;
+        return Math.max(0, ((peak - bal) / peak) * 100);
+    }
+
+    function getSessionProfitPct() {
+        const base = bot.sessionStartBalance > 0 ? bot.sessionStartBalance : getActiveBalance();
+        if (base <= 0) return 0;
+        return (bot.stats.profit / base) * 100;
+    }
+
+    function getElapsedMs() {
+        if (!bot.startTime && !bot.elapsedBeforePauseMs) return 0;
+        if (bot.isRunning && !bot.isPaused && bot.startTime) {
+            return bot.elapsedBeforePauseMs + Math.max(0, Date.now() - bot.startTime);
+        }
+        return bot.elapsedBeforePauseMs;
+    }
+
+    function formatTimer(ms) {
+        const totalSec = Math.max(0, Math.floor(ms / 1000));
+        const h = String(Math.floor(totalSec / 3600)).padStart(2, "0");
+        const m = String(Math.floor((totalSec % 3600) / 60)).padStart(2, "0");
+        const s = String(totalSec % 60).padStart(2, "0");
+        return `${h}:${m}:${s}`;
+    }
+
+    function updateTimerDisplay() {
+        const el = document.getElementById("oxd-timer");
+        if (el) el.textContent = formatTimer(getElapsedMs());
+    }
+
+    function startTimerTick() {
+        if (bot.timerInterval) clearInterval(bot.timerInterval);
+        updateTimerDisplay();
+        bot.timerInterval = setInterval(updateTimerDisplay, 500);
+    }
+
+    function stopTimerTick() {
+        if (bot.timerInterval) clearInterval(bot.timerInterval);
+        bot.timerInterval = null;
+        updateTimerDisplay();
     }
 
     function getWagerCap() {
@@ -229,12 +338,247 @@ end`;
         bot.chanceArrayIdx = (bot.chanceArrayIdx + 1) % bot.cfg.chanceArray.length;
     }
 
+    function computeAiBaseBet() {
+        const bal = getActiveBalance();
+        const pct = clamp(toNum(bot.cfg.aiBasePct, 0.12), 0.0001, 100);
+        const raw = bal > 0 ? bal * (pct / 100) : CONFIG.minStakeFloor;
+        return Math.max(CONFIG.minStakeFloor, Number(raw.toFixed(8)));
+    }
+
+    function getAiTargetAmount() {
+        const baseBal = bot.isRunning && bot.sessionStartBalance > 0 ? bot.sessionStartBalance : getActiveBalance();
+        const pct = Math.max(0, toNum(bot.cfg.aiTargetProfit, 0));
+        return pct > 0 ? baseBal * (pct / 100) : 0;
+    }
+
+    function getAiStopLossAmount() {
+        const baseBal = bot.isRunning && bot.sessionStartBalance > 0 ? bot.sessionStartBalance : getActiveBalance();
+        const pct = Math.max(0, toNum(bot.cfg.aiStopLoss, 0));
+        return pct > 0 ? baseBal * (pct / 100) : 0;
+    }
+
+    function stepJackpotArray(regimeName, resetToZero) {
+        const spec = JP_REGIMES[regimeName] || JP_REGIMES.BUFFER;
+        if (resetToZero) {
+            bot.jpIdx[regimeName] = 0;
+            bot.jpHoldCounter = 0;
+        } else {
+            bot.jpHoldCounter++;
+            if (bot.jpHoldCounter >= spec.holdRolls) {
+                bot.jpHoldCounter = 0;
+                bot.jpIdx[regimeName] = (bot.jpIdx[regimeName] + 1) % spec.chances.length;
+            }
+        }
+        const idx = bot.jpIdx[regimeName] % spec.chances.length;
+        return {
+            idx,
+            len: spec.chances.length,
+            chance: spec.chances[idx],
+            mult: spec.mults[idx]
+        };
+    }
+
+    function applyJackpotAutopilot(isWin, payoutMult) {
+        const bal = getActiveBalance();
+        const ddPct = getDrawdownFromPeakPct();
+        const profitPct = getSessionProfitPct();
+        const enterPct = Math.max(0, toNum(bot.cfg.jpBufferEnterPct, 0.5));
+        const exitPct = Math.max(enterPct + 0.1, toNum(bot.cfg.jpBufferExitPct, 2.0));
+        const lockLen = Math.max(1, Math.floor(toNum(bot.cfg.jpLockRolls, 8)));
+
+        if (bot.jpCooldownRolls > 0) bot.jpCooldownRolls--;
+
+        if (bot.jpRegime === "HUNT" && isWin && payoutMult >= 10) {
+            bot.jpRegime = "LOCK";
+            bot.jpLockRolls = lockLen;
+            bot.jpMissClimb = 1.0;
+            stepJackpotArray("LOCK", true);
+        } else if (bot.jpRegime === "LOCK") {
+            bot.jpLockRolls--;
+            if (bot.jpLockRolls <= 0) {
+                bot.jpCooldownRolls = JP_REGIMES.LOCK.cooldownOnExit;
+                bot.jpRegime = ddPct <= enterPct && profitPct > 0 ? "HUNT" : "BUFFER";
+                bot.jpMissClimb = 1.0;
+                stepJackpotArray(bot.jpRegime, true);
+            }
+        } else if (bot.jpRegime === "HUNT") {
+            if (ddPct >= exitPct || bal <= CONFIG.minStakeFloor) {
+                bot.jpCooldownRolls = JP_REGIMES.HUNT.cooldownOnExit;
+                bot.jpRegime = "BUFFER";
+                bot.jpMissClimb = 1.0;
+                stepJackpotArray("BUFFER", true);
+            } else {
+                const prevIdx = bot.jpIdx.HUNT % JP_REGIMES.HUNT.chances.length;
+                stepJackpotArray("HUNT", isWin);
+                const nextIdx = bot.jpIdx.HUNT % JP_REGIMES.HUNT.chances.length;
+                if (isWin || nextIdx !== prevIdx) {
+                    bot.jpMissClimb = 1.0;
+                } else {
+                    bot.jpMissClimb = Math.min(2.5, Number((bot.jpMissClimb * JP_REGIMES.HUNT.missStepMult).toFixed(4)));
+                }
+            }
+        } else {
+            if (ddPct <= enterPct && profitPct > 0 && bot.jpCooldownRolls === 0) {
+                bot.jpRegime = "HUNT";
+                bot.jpMissClimb = 1.0;
+                stepJackpotArray("HUNT", true);
+            } else {
+                stepJackpotArray("BUFFER", !isWin);
+            }
+        }
+
+        const slot = JP_REGIMES[bot.jpRegime] || JP_REGIMES.BUFFER;
+        const idx = bot.jpIdx[bot.jpRegime] % slot.chances.length;
+        const chance = slot.chances[idx];
+        const mult = slot.mults[idx];
+
+        const dynBase = computeAiBaseBet();
+        let nextBet;
+        if (bot.jpRegime === "HUNT") {
+            const climbFactor = chance < 1 ? 1.0 : bot.jpMissClimb;
+            nextBet = dynBase * mult * climbFactor;
+        } else {
+            nextBet = dynBase * mult;
+        }
+
+        const maxCap = Math.max(0, toNum(bot.cfg.maxBet, 0));
+        if (maxCap > 0) nextBet = Math.min(nextBet, maxCap);
+        if (bal > 0) nextBet = Math.min(nextBet, bal);
+
+        bot.aiBaseBet = dynBase;
+        bot.currentBet = Math.max(CONFIG.minStakeFloor, Number(nextBet.toFixed(8)));
+        bot.lastChance = Number(clamp(chance, 0.01, 98).toFixed(2));
+        bot.cfg.conditionMode = bot.lastRoll !== "-" && toNum(bot.lastRoll, 50) >= 50 ? "below" : "above";
+        bot.aiRegime = bot.jpCooldownRolls > 0 && bot.jpRegime === "BUFFER"
+            ? `BUF·CD${bot.jpCooldownRolls}`
+            : (bot.jpRegime === "LOCK" ? `LOCK·${bot.jpLockRolls}` : `DIR·${bot.jpRegime}`);
+
+        return `JP-${bot.jpRegime.slice(0, 3)}[${idx + 1}/${slot.chances.length}]`;
+    }
+
+    function applyAiAutopilot(isWin, payoutMult) {
+        if (isWin) {
+            bot.winStreak++;
+            bot.lossStreak = 0;
+            if (bot.winStreak > bot.maxWinStreak) bot.maxWinStreak = bot.winStreak;
+        } else {
+            bot.lossStreak++;
+            bot.winStreak = 0;
+            if (bot.lossStreak > bot.maxLossStreak) bot.maxLossStreak = bot.lossStreak;
+        }
+
+        bot.recentWindow.push(isWin ? 1 : 0);
+        if (bot.recentWindow.length > 25) bot.recentWindow.shift();
+
+        const profile = bot.cfg.aiProfile || "balanced";
+        if (profile === "jackpot") {
+            return applyJackpotAutopilot(isWin, payoutMult);
+        }
+
+        const recentWins = bot.recentWindow.reduce((a, b) => a + b, 0);
+        const winRate = bot.recentWindow.length ? recentWins / bot.recentWindow.length : 0.5;
+
+        const sl = getAiStopLossAmount();
+        const currentLoss = Math.max(0, -bot.stats.profit);
+        const slRatio = sl > 0 ? clamp(currentLoss / sl, 0, 1.5) : 0;
+
+        let baseChance = profile === "safe" ? 62 : (profile === "aggro" ? 38 : 49.5);
+        if (winRate < 0.35) baseChance += 6;
+        else if (winRate > 0.6) baseChance -= 4;
+
+        if (slRatio > 0.7) {
+            bot.aiRegime = "GUARD";
+            baseChance = Math.max(baseChance, 65);
+        } else if (bot.lossStreak >= 4) {
+            bot.aiRegime = "RECOV";
+            baseChance = clamp(baseChance + 5, 15, 75);
+        } else if (isWin && bot.winStreak >= 3) {
+            bot.aiRegime = "PUSH";
+            baseChance = clamp(baseChance - 4, 15, 75);
+        } else {
+            bot.aiRegime = "AUTO";
+        }
+
+        bot.lastChance = Number(clamp(baseChance, 5, 85).toFixed(2));
+        bot.cfg.conditionMode = bot.lastRoll !== "-" && toNum(bot.lastRoll, 50) >= 50 ? "below" : "above";
+
+        const dynBase = computeAiBaseBet();
+        if (bot.stats.profit > 0 && isWin && bot.lossStreak === 0) {
+            bot.aiBaseBet = dynBase;
+            bot.currentBet = dynBase;
+            return "AI-RST";
+        }
+
+        if (isWin) {
+            bot.currentBet = Math.max(dynBase, Number((bot.previousBet * 0.65).toFixed(8)));
+            return "AI-W";
+        }
+
+        const maxMartiMult = profile === "safe" ? 1.65 : (profile === "aggro" ? 2.15 : 1.9);
+        const guardScale = slRatio > 0.7 ? 0.5 : 1;
+        const stepMult = bot.lossStreak <= 2 ? 1.35 : Math.min(maxMartiMult, 1.55 + bot.lossStreak * 0.12);
+        const nextAmt = Math.max(dynBase, bot.previousBet * stepMult * guardScale);
+        const maxAllowed = sl > 0 ? Math.max(CONFIG.minStakeFloor, (sl - currentLoss) * 0.25) : nextAmt;
+        bot.currentBet = Number(clamp(nextAmt, CONFIG.minStakeFloor, Math.max(dynBase, maxAllowed)).toFixed(8));
+        return `AI-L${bot.lossStreak}`;
+    }
+
+    function evaluateRollOutcome(roll, virtualAmount, chance, condition) {
+        const state = roll && roll.state;
+        let isWin = false;
+        if (state && typeof state.result === "number" && Number.isFinite(state.result)) {
+            const tgt = typeof state.target === "number" && Number.isFinite(state.target)
+                ? state.target
+                : chanceToTarget(chance, condition);
+            isWin = (state.condition || condition) === "below" ? state.result < tgt : state.result > tgt;
+        } else {
+            const mult = toNum(roll && roll.payoutMultiplier, 0);
+            if (mult > 1) isWin = true;
+            else isWin = Math.random() * 100 < chance;
+        }
+
+        if (bot.flashMode) {
+            const simMult = isWin ? Number((99 / Math.max(0.01, chance)).toFixed(4)) : 0;
+            const payout = isWin ? Number((virtualAmount * simMult).toFixed(8)) : 0;
+            const pnl = Number((payout - virtualAmount).toFixed(8));
+            return { isWin, payout, pnl, payoutMult: simMult };
+        }
+
+        const payout = toNum(roll && roll.payout, 0);
+        const pnl = payout - virtualAmount;
+        const payoutMult = virtualAmount > 0 ? payout / virtualAmount : 0;
+        return { isWin: payout > 0 || isWin, payout, pnl, payoutMult };
+    }
+
     function normalizeLicenseKey(raw) {
         const s = String(raw || "").trim().toLowerCase();
         if (!s) return "";
         const parts = s.split(/[_-]+/);
         const candidate = parts.length > 1 ? parts.slice().sort((a, b) => b.length - a.length)[0] : s;
         return candidate.replace(/[^a-f0-9]/g, "");
+    }
+
+    function extractAllowedUsers(entry) {
+        if (!entry || typeof entry !== "object") return [];
+        const list = [];
+        if (typeof entry.user === "string" && entry.user.trim()) {
+            list.push(entry.user.trim().toLowerCase());
+        }
+        if (Array.isArray(entry.users)) {
+            entry.users.forEach(u => {
+                if (typeof u === "string" && u.trim()) {
+                    list.push(u.trim().toLowerCase());
+                }
+            });
+        }
+        return Array.from(new Set(list));
+    }
+
+    function isUserAllowedForLicense(actualUser, allowedUsers) {
+        if (!Array.isArray(allowedUsers) || allowedUsers.length === 0) return true;
+        const normActual = String(actualUser || "").trim().toLowerCase();
+        if (!normActual) return false;
+        return allowedUsers.includes(normActual);
     }
 
     function isExpired(expStr) {
@@ -246,6 +590,14 @@ end`;
 
     function hasActiveLicense() {
         return bot.licenseStatus === "VALID" && !isExpired(bot.licenseExp);
+    }
+
+    function hasActiveLicenseForCurrentUser() {
+        if (!hasActiveLicense()) return false;
+        if (!Array.isArray(bot.licenseAllowedUsers) || bot.licenseAllowedUsers.length === 0) {
+            return true;
+        }
+        return isUserAllowedForLicense(bot.stakeUser, bot.licenseAllowedUsers);
     }
 
     function showToast(msg, tone) {
@@ -287,14 +639,26 @@ end`;
             if (typeof p.fullScreenMode === "boolean") bot.fullScreenMode = p.fullScreenMode;
             if (typeof p.theme === "string" && ["light", "dark", "blue"].includes(p.theme)) bot.theme = p.theme;
             if (typeof p.currency === "string") bot.selectedCurrency = p.currency.toLowerCase();
+            if (typeof p.runMode === "string" && ["config", "lua", "wager", "ai"].includes(p.runMode)) bot.runMode = p.runMode;
+            if (typeof p.flashMode === "boolean") bot.flashMode = p.flashMode;
             if (typeof p.licenseKey === "string") bot.licenseKey = p.licenseKey;
             if (typeof p.licenseStatus === "string") bot.licenseStatus = p.licenseStatus;
             if (typeof p.licenseExp === "string") bot.licenseExp = p.licenseExp;
+            if (Array.isArray(p.licenseAllowedUsers)) bot.licenseAllowedUsers = p.licenseAllowedUsers.map(u => String(u).trim().toLowerCase()).filter(Boolean);
             if (typeof p.licenseVerifiedAt === "number") bot.licenseVerifiedAt = p.licenseVerifiedAt;
             if (p.cfg) {
                 bot.cfg.baseBet = Math.max(CONFIG.minStakeFloor, toNum(p.cfg.baseBet, 0.0001));
                 bot.cfg.wagerBaseBet = Math.max(CONFIG.minStakeFloor, toNum(p.cfg.wagerBaseBet, bot.cfg.baseBet));
                 bot.cfg.wagerCap = Math.max(1, Math.min(20, Math.floor(toNum(p.cfg.wagerCap, CONFIG.defaultWagerCap))));
+                bot.cfg.flashBalance = Math.max(0, toNum(p.cfg.flashBalance, 100));
+                bot.flashBalance = bot.cfg.flashBalance;
+                bot.cfg.aiTargetProfit = Math.max(0, toNum(p.cfg.aiTargetProfit, 25));
+                bot.cfg.aiStopLoss = Math.max(0, toNum(p.cfg.aiStopLoss, 25));
+                bot.cfg.aiBasePct = clamp(toNum(p.cfg.aiBasePct, 0.12), 0.0001, 100);
+                bot.cfg.aiProfile = ["safe", "balanced", "aggro", "jackpot"].includes(p.cfg.aiProfile) ? p.cfg.aiProfile : "jackpot";
+                bot.cfg.jpBufferEnterPct = Math.max(0, toNum(p.cfg.jpBufferEnterPct, 0.5));
+                bot.cfg.jpBufferExitPct = Math.max(0.1, toNum(p.cfg.jpBufferExitPct, 2.0));
+                bot.cfg.jpLockRolls = Math.max(1, Math.floor(toNum(p.cfg.jpLockRolls, 8)));
                 bot.cfg.chance = clamp(toNum(p.cfg.chance, 49.5), 0.01, 98);
                 bot.cfg.randomChance = typeof p.cfg.randomChance === "boolean" ? p.cfg.randomChance : true;
                 bot.cfg.chanceMin = clamp(toNum(p.cfg.chanceMin, 35), 0.01, 98);
@@ -324,11 +688,14 @@ end`;
         try {
             localStorage.setItem(CONFIG.storageKey, JSON.stringify({
                 currency: bot.selectedCurrency,
+                runMode: bot.runMode,
                 fullScreenMode: bot.fullScreenMode,
                 theme: bot.theme,
+                flashMode: bot.flashMode,
                 licenseKey: bot.licenseKey,
                 licenseStatus: bot.licenseStatus,
                 licenseExp: bot.licenseExp,
+                licenseAllowedUsers: bot.licenseAllowedUsers,
                 licenseVerifiedAt: bot.licenseVerifiedAt,
                 cfg: bot.cfg
             }));
@@ -352,6 +719,7 @@ end`;
                 `<span class="c-rule">${item.mode}</span>` +
                 `<span class="c-bet">${item.betAmt}</span>` +
                 `<span class="c-tgt">${item.rollVal}</span>` +
+                `<span class="c-ch">${item.chanceVal}</span>` +
                 `<span class="c-res" title="${String(item.result).replace(/"/g, "&quot;")}">${item.result}</span>`;
 
             const existing = item.key ? box.querySelector(`[data-key="${CSS.escape(String(item.key))}"]`) : null;
@@ -371,8 +739,8 @@ end`;
         while (box.children.length > CONFIG.maxLogs) box.removeChild(box.lastChild);
     }
 
-    function upsertLogRow(key, noRoll, mode, betAmt, rollVal, result, tone) {
-        logQueue.push({ key, noRoll, mode, betAmt, rollVal, result, tone });
+    function upsertLogRow(key, noRoll, mode, betAmt, rollVal, chanceVal, result, tone) {
+        logQueue.push({ key, noRoll, mode, betAmt, rollVal, chanceVal, result, tone });
         if (!logRafId) {
             logRafId = requestAnimationFrame(flushLogs);
         }
@@ -453,7 +821,7 @@ end`;
             };
 
             pushJsFn("print", (...args) => {
-                upsertLogRow("lua_" + (++bot.seq), bot.seq, "LUA", "-", "-", args.map(a => String(a ?? "")).join(" "), "info");
+                upsertLogRow("lua_" + (++bot.seq), bot.seq, "LUA", "-", "-", "-", args.map(a => String(a ?? "")).join(" "), "info");
                 return null;
             });
             pushJsFn("stop", () => {
@@ -465,7 +833,7 @@ end`;
                 bot.luaStopIfWin = true;
                 return null;
             });
-            pushJsFn("getbalance", () => bot.realBalance || 0);
+            pushJsFn("getbalance", () => getActiveBalance());
             pushJsFn("resetpartialprofit", () => {
                 bot.luaPartialProfit = 0;
                 this.setGlobal("partialprofit", 0);
@@ -485,6 +853,8 @@ end`;
             });
             pushJsFn("pause", () => {
                 bot.isPaused = true;
+                bot.elapsedBeforePauseMs = getElapsedMs();
+                stopTimerTick();
                 setHeaderNote("paused", "warn");
                 toggleStartStop(true);
                 return null;
@@ -571,7 +941,7 @@ end`;
     async function initLuaScript(code) {
         const fengari = await loadFengari();
         const engine = new FengariEngine(fengari);
-        engine.setGlobal("balance", bot.realBalance || 0);
+        engine.setGlobal("balance", getActiveBalance());
         engine.doString(`
             profit = 0
             currentprofit = 0
@@ -613,7 +983,7 @@ end`;
         const engine = bot.luaEngine;
         if (!engine) return;
         const s = bot.stats;
-        engine.setGlobal("balance", bot.realBalance || 0);
+        engine.setGlobal("balance", getActiveBalance());
         engine.setGlobal("profit", s.profit);
         engine.setGlobal("currentprofit", bot.currentProfit);
         engine.setGlobal("win", Boolean(bot.lastWin));
@@ -648,16 +1018,24 @@ end`;
     function updateLicenseBadge() {
         const el = document.getElementById("acc-lic-status");
         const expEl = document.getElementById("acc-lic-exp");
-        if (expEl) expEl.textContent = bot.licenseExp ? `Exp: ${bot.licenseExp}` : "Exp: -";
+        if (expEl) {
+            const boundTxt = Array.isArray(bot.licenseAllowedUsers) && bot.licenseAllowedUsers.length
+                ? ` · User: ${bot.licenseAllowedUsers.join(", ")}`
+                : "";
+            expEl.textContent = (bot.licenseExp ? `Exp: ${bot.licenseExp}` : "Exp: -") + boundTxt;
+        }
         if (!el) return;
-        const active = hasActiveLicense();
+        const active = hasActiveLicenseForCurrentUser();
         el.textContent = active ? "VALID" : (bot.licenseStatus || "UNVERIFIED");
         el.className = "m3-lic-badge " + (
-            active ? "ok" : (bot.licenseStatus === "EXPIRED" || bot.licenseStatus === "INVALID" ? "err" : "idle")
+            active
+                ? "ok"
+                : (["EXPIRED", "INVALID", "USER_MISMATCH", "NO_USER"].includes(bot.licenseStatus) ? "err" : "idle")
         );
     }
 
-    async function verifyLicense() {
+    async function verifyLicense(options = {}) {
+        const requireSyncedUser = Boolean(options.requireSyncedUser);
         const inp = document.getElementById("acc-license-key");
         const rawKey = inp ? inp.value.trim() : bot.licenseKey;
         bot.licenseKey = rawKey;
@@ -665,6 +1043,7 @@ end`;
         if (!normKey) {
             bot.licenseStatus = "EMPTY";
             bot.licenseExp = "";
+            bot.licenseAllowedUsers = [];
             updateLicenseBadge();
             saveConfig(false);
             showToast("Enter license key first", "err");
@@ -679,19 +1058,39 @@ end`;
             if (!entry || entry.active === false) {
                 bot.licenseStatus = "INVALID";
                 bot.licenseExp = entry && entry.exp ? String(entry.exp) : "";
+                bot.licenseAllowedUsers = [];
                 updateLicenseBadge();
                 saveConfig(false);
                 showToast("License invalid", "err");
                 return false;
             }
             const expStr = entry.exp ? String(entry.exp) : "";
+            const allowedUsers = extractAllowedUsers(entry);
             bot.licenseExp = expStr;
+            bot.licenseAllowedUsers = allowedUsers;
             if (isExpired(expStr)) {
                 bot.licenseStatus = "EXPIRED";
                 updateLicenseBadge();
                 saveConfig(false);
                 showToast("License expired", "err");
                 return false;
+            }
+            if (allowedUsers.length > 0) {
+                if (!bot.stakeUser) {
+                    if (requireSyncedUser) {
+                        bot.licenseStatus = "NO_USER";
+                        updateLicenseBadge();
+                        saveConfig(false);
+                        showToast("Sync account first", "err");
+                        return false;
+                    }
+                } else if (!isUserAllowedForLicense(bot.stakeUser, allowedUsers)) {
+                    bot.licenseStatus = "USER_MISMATCH";
+                    updateLicenseBadge();
+                    saveConfig(false);
+                    showToast(`License bound to ${allowedUsers.join(", ")}`, "err");
+                    return false;
+                }
             }
             bot.licenseStatus = "VALID";
             bot.licenseVerifiedAt = Date.now();
@@ -703,7 +1102,8 @@ end`;
                 bot.licenseStatus === "VALID" &&
                 bot.licenseVerifiedAt &&
                 (Date.now() - bot.licenseVerifiedAt) <= CONFIG.licenseGraceMs &&
-                !isExpired(bot.licenseExp)
+                !isExpired(bot.licenseExp) &&
+                isUserAllowedForLicense(bot.stakeUser, bot.licenseAllowedUsers)
             ) {
                 updateLicenseBadge();
                 showToast("License valid (grace)", "info");
@@ -787,10 +1187,38 @@ end`;
             }
             if (sel && bot.selectedCurrency) sel.value = bot.selectedCurrency;
             bot.realBalance = matchedBal || 0;
+            if (!bot.isRunning) {
+                bot.aiBaseBet = computeAiBaseBet();
+            }
+            updateStatsDisplay();
             return user;
         } catch (_) {
             return null;
         }
+    }
+
+    async function ensureSessionLicenseGuard() {
+        const tokInput = document.getElementById("p-token");
+        const t = tokInput ? tokInput.value.trim() : "";
+        if (t.length >= 10) saveToken(t);
+        if (!getAuthToken()) {
+            stopBotNow("missing token");
+            return false;
+        }
+        const user = await syncUserInfo();
+        if (!user || !bot.stakeUser) {
+            bot.stakeUser = "";
+            bot.realBalance = 0;
+            updateStatsDisplay();
+            stopBotNow("account sync failed");
+            return false;
+        }
+        const licOk = await verifyLicense({ requireSyncedUser: true });
+        if (!licOk || !hasActiveLicenseForCurrentUser()) {
+            stopBotNow(bot.licenseStatus === "USER_MISMATCH" ? "license user mismatch" : "license required");
+            return false;
+        }
+        return true;
     }
 
     function updateStatsDisplay() {
@@ -799,24 +1227,40 @@ end`;
             if (el) el.textContent = v;
         };
         const cap = getWagerCap();
-        const elapsed = bot.startTime ? Math.max(0.1, (Date.now() - bot.startTime) / 1000) : 0;
-        const rps = elapsed ? (bot.stats.rolls / elapsed).toFixed(1) : "0.0";
+        const elapsedSec = Math.max(0.1, getElapsedMs() / 1000);
+        const bps = bot.stats.rolls ? (bot.stats.rolls / elapsedSec).toFixed(1) : "0.0";
         const sign = bot.stats.profit >= 0 ? "+" : "-";
-        const arrTag = !bot.luaMode && !bot.wagerMode && isChanceArrayActive()
+        const currLabel = String(bot.selectedCurrency || CONFIG.defaultCurrency).toUpperCase();
+        const balNow = getActiveBalance();
+        const refBal = bot.sessionStartBalance > 0 ? bot.sessionStartBalance : balNow;
+        const profitPct = refBal > 0 ? (bot.stats.profit / refBal) * 100 : 0;
+        const wagerPct = refBal > 0 ? (bot.stats.wagered / refBal) * 100 : 0;
+        const profitSign = profitPct >= 0 ? "+" : "-";
+        const ddPct = getDrawdownFromPeakPct();
+        const peakVal = bot.runningPeakBalance > 0 ? bot.runningPeakBalance : balNow;
+
+        const arrTag = !bot.luaMode && !bot.wagerMode && !bot.aiMode && isChanceArrayActive()
             ? ` [${(bot.chanceArrayIdx % bot.cfg.chanceArray.length) + 1}/${bot.cfg.chanceArray.length}]`
             : "";
-        const modeTag = bot.wagerMode ? `WAGER ${bot.wagerInFlight}/${cap}` : (bot.luaMode ? "LUA" : "");
-        set("dice-last-roll", `${bot.lastRoll} (${bot.lastChance.toFixed(2)}%${arrTag}${modeTag ? " · " + modeTag : ""})`);
-        set("st-balance", bot.realBalance.toFixed(8));
-        set("st-wagered", bot.stats.wagered.toFixed(8));
-        set("st-profit", sign + Math.abs(bot.stats.profit).toFixed(8));
-        set("st-nextbet", (bot.wagerMode ? bot.cfg.wagerBaseBet : applyMinMaxBet(bot.currentBet || bot.cfg.baseBet)).toFixed(8));
-        set("st-wl", `${bot.stats.wins}/${bot.stats.losses}`);
-        set("st-speed", rps + " r/s");
-        set("st-limit", String(bot.stats.rateHits));
+        const modeTag = bot.wagerMode
+            ? `WAGER ${bot.wagerInFlight}/${cap}`
+            : (bot.aiMode ? `AI ${bot.aiRegime}` : (bot.luaMode ? "LUA" : "CFG"));
+        set("dice-last-roll", `${bot.lastRoll} (${bot.lastChance.toFixed(2)}%${arrTag} · ${modeTag})`);
+        set("st-balance", `${balNow.toFixed(8)} ${currLabel}`);
+        set("st-profit", `${sign}${Math.abs(bot.stats.profit).toFixed(8)} ${currLabel} (${profitSign}${Math.abs(profitPct).toFixed(2)}%)`);
+        set("st-wagered", `${bot.stats.wagered.toFixed(8)} ${currLabel} (${wagerPct.toFixed(2)}%)`);
+        set("st-lsws", `${bot.lossStreak}/${bot.winStreak}`);
+        set("st-speed", `${bps} b/s`);
         set("wg-inflight", `${bot.wagerInFlight} / ${cap}`);
+        set("ai-base-val", `${(bot.aiBaseBet || computeAiBaseBet()).toFixed(8)} ${currLabel}`);
+        set("ai-tp-val", `${toNum(bot.cfg.aiTargetProfit, 0).toFixed(2)}% (${getAiTargetAmount().toFixed(4)} ${currLabel})`);
+        set("ai-sl-val", `${toNum(bot.cfg.aiStopLoss, 0).toFixed(2)}% (${getAiStopLossAmount().toFixed(4)} ${currLabel})`);
+        set("ai-peak-val", `${peakVal.toFixed(4)} ${currLabel} (DD ${ddPct.toFixed(2)}%)`);
+        set("ai-jpmode-val", bot.cfg.aiProfile === "jackpot" ? "DIRECTED" : "SCALED");
+        set("ai-regime-val", bot.aiRegime);
         set("rl-user-tag", bot.stakeUser ? `@${bot.stakeUser}` : "NO-USER");
         set("acc-user-val", bot.stakeUser ? `@${bot.stakeUser}` : "Not synced");
+        updateTimerDisplay();
     }
 
     function toggleStartStop(running) {
@@ -826,8 +1270,13 @@ end`;
         const bStop = document.getElementById("p-stop");
         const bWStart = document.getElementById("wg-start");
         const bWStop = document.getElementById("wg-stop");
+        const bAStart = document.getElementById("ai-start");
+        const bAStop = document.getElementById("ai-stop");
         if (st) {
-            st.textContent = running ? (bot.isPaused ? "PAUSED" : (bot.isRateLimited ? "LIMIT" : (bot.wagerMode ? "WAGER" : "RUN"))) : "STOP";
+            const baseLabel = running
+                ? (bot.isPaused ? "PAUSED" : (bot.isRateLimited ? "LIMIT" : (bot.wagerMode ? "WAGER" : (bot.aiMode ? "AI" : "RUN"))))
+                : "STOP";
+            st.textContent = baseLabel;
             st.style.color = running ? (bot.isPaused || bot.isRateLimited ? "#FBBF24" : "#34D399") : "#FCA5A5";
         }
         if (bStart) bStart.disabled = running && !bot.isPaused;
@@ -835,20 +1284,26 @@ end`;
         if (bStop) bStop.disabled = !running;
         if (bWStart) bWStart.disabled = running && !bot.isPaused;
         if (bWStop) bWStop.disabled = !running || !bot.wagerMode;
+        if (bAStart) bAStart.disabled = running && !bot.isPaused;
+        if (bAStop) bAStop.disabled = !running || !bot.aiMode;
         updateStatsDisplay();
     }
 
     function stopBotNow(reason) {
+        bot.elapsedBeforePauseMs = getElapsedMs();
+        bot.startTime = 0;
         bot.isRunning = false;
         bot.isPaused = false;
         bot.isRateLimited = false;
         bot.wagerMode = false;
+        bot.aiMode = false;
         bot.busy = false;
         setHeaderNote("");
         if (bot.loopTimer) clearTimeout(bot.loopTimer);
         bot.loopTimer = null;
+        stopTimerTick();
         toggleStartStop(false);
-        upsertLogRow("stop", bot.stats.rolls || "-", "STOP", "-", "-", reason, "info");
+        upsertLogRow("stop", bot.stats.rolls || "-", "STOP", "-", "-", "-", reason, "info");
     }
 
     function isRateLimitError(status, json) {
@@ -868,26 +1323,26 @@ end`;
         const now = Date.now();
         if (now - bot.lastRateLogAt > 1500) {
             bot.lastRateLogAt = now;
-            upsertLogRow("rl_" + now, bot.stats.rolls || "-", "LIMIT", "-", "-", "auto resume " + (delay / 1000).toFixed(1) + "s", "info");
+            upsertLogRow("rl_" + now, bot.stats.rolls || "-", "LIMIT", "-", "-", "-", "auto resume " + (delay / 1000).toFixed(1) + "s", "info");
         }
     }
 
     function checkProfitStopLimits() {
-        const tp = Math.max(0, toNum(bot.cfg.targetProfit, 0));
-        const sl = Math.max(0, toNum(bot.cfg.stopLoss, 0));
+        const tp = bot.aiMode ? getAiTargetAmount() : Math.max(0, toNum(bot.cfg.targetProfit, 0));
+        const sl = bot.aiMode ? getAiStopLossAmount() : Math.max(0, toNum(bot.cfg.stopLoss, 0));
         if (tp > 0 && bot.stats.profit >= tp) {
-            stopBotNow("target profit");
+            stopBotNow("target profit %");
             return true;
         }
         if (sl > 0 && bot.stats.profit <= -Math.abs(sl)) {
-            stopBotNow("stop loss");
+            stopBotNow("stop loss %");
             return true;
         }
         return false;
     }
 
     function fireSingleWagerBet() {
-        if (!bot.isRunning || !bot.wagerMode || bot.isPaused || !hasActiveLicense()) return;
+        if (!bot.isRunning || !bot.wagerMode || bot.isPaused || !hasActiveLicenseForCurrentUser()) return;
         if (bot.isRateLimited && Date.now() < bot.rateLimitUntil) return;
         if (bot.isRateLimited) {
             bot.isRateLimited = false;
@@ -895,7 +1350,8 @@ end`;
             toggleStartStop(true);
         }
 
-        const amount = Math.max(CONFIG.minStakeFloor, toNum(bot.cfg.wagerBaseBet, 0.0001));
+        const virtualAmount = Math.max(CONFIG.minStakeFloor, toNum(bot.cfg.wagerBaseBet, 0.0001));
+        const apiAmount = bot.flashMode ? 0 : virtualAmount;
         const condition = "below";
         const chance = CONFIG.wagerChance;
         const target = chanceToTarget(chance, condition);
@@ -906,7 +1362,7 @@ end`;
         updateStatsDisplay();
 
         gqlRequest(DICE_BET_MUTATION, {
-            amount,
+            amount: apiAmount,
             target,
             condition,
             currency,
@@ -919,27 +1375,34 @@ end`;
             const roll = ok && json && json.data && json.data.diceRoll;
             if (!roll) {
                 const errMsg = String((json && json.errors && json.errors[0] && json.errors[0].message) || ("HTTP " + status)).slice(0, 32);
-                upsertLogRow("werr_" + (++bot.seq), bot.seq, "W-ERR", amount.toFixed(4), "-", errMsg, "loss");
+                upsertLogRow("werr_" + (++bot.seq), bot.seq, "W-ERR", virtualAmount.toFixed(4), "-", chance.toFixed(2) + "%", errMsg, "loss");
                 return;
             }
-            const payout = toNum(roll.payout, 0);
-            const pnl = payout - amount;
-            const isWin = pnl > 0;
+            const { isWin, pnl } = evaluateRollOutcome(roll, virtualAmount, chance, condition);
             const rollNum = roll.state && roll.state.result !== undefined ? Number(roll.state.result).toFixed(2) : "-";
 
             bot.lastRoll = rollNum;
             bot.stats.rolls++;
-            bot.stats.wagered += amount;
+            bot.stats.wagered += virtualAmount;
             bot.stats.profit += pnl;
-            if (isWin) bot.stats.wins++;
-            else bot.stats.losses++;
-            bot.realBalance = Math.max(0, bot.realBalance + pnl);
+            if (isWin) {
+                bot.stats.wins++;
+                bot.winStreak++;
+                bot.lossStreak = 0;
+                if (bot.winStreak > bot.maxWinStreak) bot.maxWinStreak = bot.winStreak;
+            } else {
+                bot.stats.losses++;
+                bot.lossStreak++;
+                bot.winStreak = 0;
+                if (bot.lossStreak > bot.maxLossStreak) bot.maxLossStreak = bot.lossStreak;
+            }
+            adjustActiveBalance(pnl);
 
             const seq = ++bot.seq;
             const label = (pnl >= 0 ? "+" : "-") + Math.abs(pnl).toFixed(4);
-            upsertLogRow("w_" + seq, seq, "WAGER", amount.toFixed(4), rollNum, label, isWin ? "win" : "loss");
+            upsertLogRow("w_" + seq, seq, "WAGER", virtualAmount.toFixed(4), rollNum, chance.toFixed(2) + "%", label, isWin ? "win" : "loss");
         }).catch(err => {
-            upsertLogRow("wnet_" + (++bot.seq), bot.seq, "W-NET", "-", "-", (err && err.message) || "fetch err", "loss");
+            upsertLogRow("wnet_" + (++bot.seq), bot.seq, "W-NET", "-", "-", chance.toFixed(2) + "%", (err && err.message) || "fetch err", "loss");
         }).finally(() => {
             bot.wagerInFlight = Math.max(0, bot.wagerInFlight - 1);
             updateStatsDisplay();
@@ -1030,7 +1493,7 @@ end`;
     }
 
     async function stepDice() {
-        if (!bot.isRunning || bot.isPaused || bot.wagerMode || bot.busy || !hasActiveLicense()) return;
+        if (!bot.isRunning || bot.isPaused || bot.wagerMode || bot.busy || !hasActiveLicenseForCurrentUser()) return;
         if (!getAuthToken()) {
             stopBotNow("missing token");
             return;
@@ -1041,26 +1504,29 @@ end`;
                 return;
             }
             bot.isRateLimited = false;
-            setHeaderNote("");
+            setHeaderNote(bot.aiMode ? `ai ${bot.aiRegime}` : "");
             toggleStartStop(true);
         }
 
         bot.busy = true;
         try {
-            const amount = applyMinMaxBet(bot.currentBet || bot.cfg.baseBet);
-            const condition = bot.luaMode
+            const virtualAmount = bot.aiMode
+                ? Math.max(CONFIG.minStakeFloor, Number(toNum(bot.currentBet, bot.aiBaseBet).toFixed(8)))
+                : applyMinMaxBet(bot.currentBet || bot.cfg.baseBet);
+            const apiAmount = bot.flashMode ? 0 : virtualAmount;
+            const condition = (bot.luaMode || bot.aiMode)
                 ? (bot.cfg.conditionMode === "below" ? "below" : "above")
                 : resolveCondition();
-            const chance = bot.luaMode
+            const chance = (bot.luaMode || bot.aiMode)
                 ? clamp(toNum(bot.lastChance, bot.cfg.chance), 0.01, 98)
                 : resolveChance();
             const target = chanceToTarget(chance, condition);
             const currency = String(bot.selectedCurrency || CONFIG.defaultCurrency).toLowerCase();
             bot.lastChance = chance;
-            bot.previousBet = amount;
+            bot.previousBet = virtualAmount;
 
             const { ok, status, json } = await gqlRequest(DICE_BET_MUTATION, {
-                amount,
+                amount: apiAmount,
                 target,
                 condition,
                 currency,
@@ -1076,21 +1542,19 @@ end`;
             const roll = ok && json && json.data && json.data.diceRoll;
             if (!roll) {
                 const errMsg = String((json && json.errors && json.errors[0] && json.errors[0].message) || ("HTTP " + status)).slice(0, 32);
-                upsertLogRow("err_" + (++bot.seq), bot.seq, "ERR", amount.toFixed(4), "-", errMsg, "loss");
+                upsertLogRow("err_" + (++bot.seq), bot.seq, "ERR", virtualAmount.toFixed(4), "-", chance.toFixed(2) + "%", errMsg, "loss");
                 scheduleNextRoll(700);
                 return;
             }
 
-            const payout = toNum(roll.payout, 0);
-            const pnl = payout - amount;
-            const isWin = pnl > 0;
+            const { isWin, pnl, payoutMult } = evaluateRollOutcome(roll, virtualAmount, chance, condition);
             const rollNum = roll.state && roll.state.result !== undefined ? Number(roll.state.result).toFixed(2) : "-";
 
             bot.lastRoll = rollNum;
             bot.currentProfit = pnl;
             bot.lastWin = isWin;
             bot.stats.rolls++;
-            bot.stats.wagered += amount;
+            bot.stats.wagered += virtualAmount;
             bot.stats.profit += pnl;
             bot.luaPartialProfit += pnl;
             if (isWin) bot.stats.wins++;
@@ -1100,10 +1564,13 @@ end`;
             const drop = bot.maxProfit - bot.stats.profit;
             if (drop > bot.maxDrop) bot.maxDrop = drop;
 
-            bot.realBalance = Math.max(0, bot.realBalance + pnl);
+            adjustActiveBalance(pnl);
 
             let modeTag;
-            if (bot.luaMode && bot.luaEngine) {
+            if (bot.aiMode) {
+                modeTag = applyAiAutopilot(isWin, payoutMult);
+                setHeaderNote(`ai ${bot.aiRegime}`);
+            } else if (bot.luaMode && bot.luaEngine) {
                 callLuaDobet();
                 modeTag = bot.luaInfo ? bot.luaInfo.slice(0, 10) : (isWin ? "LUA-W" : "LUA-L");
             } else {
@@ -1112,7 +1579,7 @@ end`;
 
             const seq = ++bot.seq;
             const label = (pnl >= 0 ? "+" : "-") + Math.abs(pnl).toFixed(4);
-            upsertLogRow("r_" + seq, seq, modeTag, amount.toFixed(4), rollNum, label, isWin ? "win" : "loss");
+            upsertLogRow("r_" + seq, seq, modeTag, virtualAmount.toFixed(4), rollNum, chance.toFixed(2) + "%", label, isWin ? "win" : "loss");
             updateStatsDisplay();
 
             if (bot.luaStopIfWin && isWin) {
@@ -1122,7 +1589,7 @@ end`;
             }
             if (checkProfitStopLimits()) return;
         } catch (err) {
-            upsertLogRow("net_" + (++bot.seq), bot.seq, "NET", "-", "-", (err && err.message) || "fetch err", "loss");
+            upsertLogRow("net_" + (++bot.seq), bot.seq, "NET", "-", "-", bot.lastChance.toFixed(2) + "%", (err && err.message) || "fetch err", "loss");
             if (bot.luaMode) {
                 stopBotNow("lua error");
                 return;
@@ -1201,6 +1668,7 @@ end`;
                 .m3-title { color:var(--hdr-text); font-weight:700; font-size:13px; letter-spacing:.2px; }
                 .m3-status { font-size:11px; font-weight:700; }
                 .m3-meta-tag { color:rgba(248,250,252,.78); font-size:11px; }
+                .m3-timer { color:#93C5FD; font-size:11px; font-weight:700; font-variant-numeric:tabular-nums; padding:2px 6px; border-radius:5px; background:rgba(255,255,255,.1); }
                 .m3-app-right { display:flex; align-items:center; gap:6px; flex-shrink:0; }
                 .m3-chip { display:none; padding:3px 8px; border-radius:6px; font-size:10.5px; font-weight:700; white-space:nowrap; }
                 .m3-chip.show { display:inline-flex; align-items:center; }
@@ -1212,18 +1680,28 @@ end`;
                 .m3-snackbar.err { background:#991B1B; color:#FEF2F2; border:1px solid #EF4444; }
                 .m3-snackbar.info { background:#1E293B; color:#F8FAFC; border:1px solid #60A5FA; }
                 .m3-tabs { display:flex; background:var(--surface); border-bottom:1px solid var(--border); flex-shrink:0; }
-                .m3-tabs button { flex:1; height:42px; background:none; border:none; color:var(--muted); font-weight:600; font-size:11.5px; cursor:pointer; position:relative; padding:0 4px; }
+                .m3-tabs button { flex:1; height:42px; background:none; border:none; color:var(--muted); font-weight:600; font-size:11px; cursor:pointer; position:relative; padding:0 3px; }
                 .m3-tabs button.active { color:var(--accent); background:var(--accent-soft); }
                 .m3-tabs button.active::after { content:""; position:absolute; left:0; right:0; bottom:0; height:3px; background:var(--accent); }
                 #bot-body { flex:1; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
                 .m3-page { flex:1; min-height:0; display:flex; flex-direction:column; gap:10px; overflow-y:auto; -webkit-overflow-scrolling:touch; padding:12px; }
                 .m3-card { background:var(--surface); border:1px solid var(--border); border-radius:10px; padding:11px 13px; flex-shrink:0; box-shadow:0 1px 2px rgba(15,23,42,.04); }
+                .m3-toggle-row { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:10px 13px; }
+                .m3-mode-bar { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; }
+                .m3-mode-btn { height:34px; border:1px solid var(--border); border-radius:7px; background:var(--surface); color:var(--muted); font-size:11px; font-weight:700; cursor:pointer; }
+                .m3-mode-btn.active { background:var(--accent); color:#FFFFFF; border-color:var(--accent); }
+                .m3-switch { position:relative; width:46px; height:24px; flex-shrink:0; }
+                .m3-switch input { opacity:0; width:0; height:0; }
+                .m3-slider { position:absolute; inset:0; background:var(--border); border-radius:24px; cursor:pointer; transition:.2s; }
+                .m3-slider:before { content:""; position:absolute; width:18px; height:18px; left:3px; top:3px; background:#FFFFFF; border-radius:50%; transition:.2s; }
+                .m3-switch input:checked + .m3-slider { background:#0D9488; }
+                .m3-switch input:checked + .m3-slider:before { transform:translateX(22px); }
                 .m3-live-card { padding:12px 14px; background:var(--live-bg); border-color:var(--live-border); display:flex; justify-content:space-between; align-items:center; gap:12px; }
                 .m3-live-card b { font-size:16px; color:var(--accent); font-variant-numeric:tabular-nums; }
-                .m3-kpi { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px 16px; font-size:11.5px; }
-                .m3-kpi > div { display:flex; justify-content:space-between; gap:8px; }
+                .m3-kpi { display:flex; flex-direction:column; gap:6px; font-size:12px; }
+                .m3-kpi > div { display:flex; justify-content:space-between; gap:12px; }
                 .m3-kpi span { color:var(--muted); }
-                .m3-kpi b { color:var(--text); font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+                .m3-kpi b { color:var(--text); font-variant-numeric:tabular-nums; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:right; }
                 .m3-btn-row { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; flex-shrink:0; }
                 .m3-btn { height:40px; border:none; border-radius:8px; font-weight:700; font-size:12px; cursor:pointer; }
                 .m3-btn:disabled { opacity:.42; cursor:not-allowed; }
@@ -1233,7 +1711,7 @@ end`;
                 .m3-filled-pri { background:var(--accent); color:#FFFFFF; }
                 .m3-tonal-sec { background:var(--hdr); color:var(--hdr-text); }
                 .m3-log-card { flex:1; min-height:190px; display:flex; flex-direction:column; background:var(--surface); border:1px solid var(--border); border-radius:10px; overflow:hidden; }
-                .m3-log-hdr, .m3-log-row { display:grid; grid-template-columns:minmax(36px,46px) minmax(56px,72px) minmax(60px,78px) minmax(52px,66px) minmax(0,1fr); gap:6px; padding:7px 10px; font-size:11px; font-variant-numeric:tabular-nums; align-items:center; }
+                .m3-log-hdr, .m3-log-row { display:grid; grid-template-columns:34px 56px 56px 46px 54px minmax(0,1fr); gap:5px; padding:7px 9px; font-size:10.5px; font-variant-numeric:tabular-nums; align-items:center; }
                 .m3-log-hdr { background:var(--surface-2); color:var(--muted); font-weight:700; border-bottom:1px solid var(--border); flex-shrink:0; }
                 .m3-log { flex:1; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch; }
                 .m3-log-row { border-bottom:1px solid var(--border); }
@@ -1271,6 +1749,7 @@ end`;
                     <span class="m3-title">Orion X Dice</span>
                     <span id="botStatus" class="m3-status" style="color:#FCA5A5;">STOP</span>
                     <span id="rl-user-tag" class="m3-meta-tag">NO-USER</span>
+                    <span id="oxd-timer" class="m3-timer">00:00:00</span>
                 </div>
                 <div class="m3-app-right">
                     <span id="oxd-hdr-note" class="m3-chip"></span>
@@ -1282,24 +1761,29 @@ end`;
             <div id="bot-body">
                 <div class="m3-tabs">
                     <button id="oxd-tab-main" class="active" type="button">Main</button>
+                    <button id="oxd-tab-ai" type="button">AI</button>
                     <button id="oxd-tab-cfg" type="button">Config</button>
                     <button id="oxd-tab-wager" type="button">Wager</button>
                     <button id="oxd-tab-lua" type="button">Lua</button>
                     <button id="oxd-tab-acc" type="button">Account</button>
                 </div>
                 <div class="m3-page" id="oxd-page-main">
+                    <div class="m3-mode-bar" id="p-mode-bar">
+                        <button class="m3-mode-btn" data-mode="config" type="button">Config</button>
+                        <button class="m3-mode-btn" data-mode="lua" type="button">Lua</button>
+                        <button class="m3-mode-btn" data-mode="wager" type="button">Wager</button>
+                        <button class="m3-mode-btn" data-mode="ai" type="button">AI Autopilot</button>
+                    </div>
                     <div class="m3-card m3-live-card">
                         <span style="color:var(--muted);font-weight:600;">Last Roll</span>
                         <b id="dice-last-roll">-</b>
                     </div>
                     <div class="m3-card m3-kpi">
-                        <div><span>Bal</span><b id="st-balance">0.00000000</b></div>
-                        <div><span>Wager</span><b id="st-wagered">0.00000000</b></div>
-                        <div><span>Profit</span><b id="st-profit">+0.00000000</b></div>
-                        <div><span>Next Bet</span><b id="st-nextbet">0.00000000</b></div>
-                        <div><span>W/L</span><b id="st-wl">0/0</b></div>
-                        <div><span>Speed</span><b id="st-speed">0.0 r/s</b></div>
-                        <div><span>Limit</span><b id="st-limit">0</b></div>
+                        <div><span>Balance</span><b id="st-balance">0.00000000 USDT</b></div>
+                        <div><span>Profit</span><b id="st-profit">+0.00000000 USDT (+0.00%)</b></div>
+                        <div><span>Wager</span><b id="st-wagered">0.00000000 USDT (0.00%)</b></div>
+                        <div><span>Ls/ws</span><b id="st-lsws">0/0</b></div>
+                        <div><span>Speed</span><b id="st-speed">0.0 b/s</b></div>
                     </div>
                     <div class="m3-btn-row">
                         <button id="p-start" class="m3-btn m3-filled-ok" type="button">START</button>
@@ -1309,18 +1793,94 @@ end`;
                     </div>
                     <div class="m3-log-card">
                         <div class="m3-log-hdr">
-                            <span>No</span><span>Rule</span><span>Bet</span><span>Roll</span><span>Result</span>
+                            <span>No</span><span>Rule</span><span>Bet</span><span>Roll</span><span>Chance</span><span>Result</span>
                         </div>
                         <div class="m3-log" id="p-logs"></div>
                     </div>
                 </div>
-                <div class="m3-page" id="oxd-page-cfg" style="display:none;">
-                    <div class="m3-section">Base, Chance Array, Random &amp; Min/Max</div>
+                <div class="m3-page" id="oxd-page-ai" style="display:none;">
+                    <div class="m3-section">AI Autopilot (Target %, Stop Loss % &amp; Basebet %)</div>
                     <div class="m3-card">
                         <div class="m3-grid">
+                            <label class="m3-field">Target Profit (%)
+                                <input id="ai-target" type="number" step="0.01" min="0" value="${bot.cfg.aiTargetProfit}">
+                            </label>
+                            <label class="m3-field">Stop Loss (%)
+                                <input id="ai-stoploss" type="number" step="0.01" min="0" value="${bot.cfg.aiStopLoss}">
+                            </label>
+                            <label class="m3-field">Basebet %
+                                <input id="ai-base-pct" type="number" step="0.01" min="0.0001" max="100" value="${bot.cfg.aiBasePct}">
+                            </label>
+                            <label class="m3-field">Risk Profile
+                                <select id="ai-profile">
+                                    <option value="jackpot">Jackpot (Directed Climb)</option>
+                                    <option value="safe">Safe (Higher chance, tighter marti)</option>
+                                    <option value="balanced">Balanced (Adaptive chance &amp; marti)</option>
+                                    <option value="aggro">Aggro (Faster recovery scaling)</option>
+                                </select>
+                            </label>
+                            <label class="m3-field">Buffer Enter % (Peak DD)
+                                <input id="jp-enter" type="number" step="0.05" min="0" value="${bot.cfg.jpBufferEnterPct}">
+                            </label>
+                            <label class="m3-field">Buffer Exit % (Peak DD)
+                                <input id="jp-exit" type="number" step="0.05" min="0.1" value="${bot.cfg.jpBufferExitPct}">
+                            </label>
+                            <label class="m3-field" style="grid-column:1 / -1;">Lock Rolls After Hit
+                                <input id="jp-lock-rolls" type="number" step="1" min="1" value="${bot.cfg.jpLockRolls}">
+                            </label>
+                        </div>
+                        <div class="m3-lic-row" style="margin-top:12px;margin-bottom:4px;">
+                            <span>Auto Basebet</span>
+                            <b id="ai-base-val">0.00000000 USDT</b>
+                        </div>
+                        <div class="m3-lic-row" style="margin-bottom:4px;">
+                            <span>Target Profit %</span>
+                            <b id="ai-tp-val">0.00% (0.0000 USDT)</b>
+                        </div>
+                        <div class="m3-lic-row" style="margin-bottom:4px;">
+                            <span>Stop Loss %</span>
+                            <b id="ai-sl-val">0.00% (0.0000 USDT)</b>
+                        </div>
+                        <div class="m3-lic-row" style="margin-bottom:4px;">
+                            <span>Peak / DD</span>
+                            <b id="ai-peak-val">0.0000 USDT (DD 0.00%)</b>
+                        </div>
+                        <div class="m3-lic-row" style="margin-bottom:4px;">
+                            <span>JP Mode</span>
+                            <b id="ai-jpmode-val">DIRECTED</b>
+                        </div>
+                        <div class="m3-lic-row" style="margin-bottom:0;">
+                            <span>Regime</span>
+                            <b id="ai-regime-val">INIT</b>
+                        </div>
+                    </div>
+                    <div class="m3-btn-row" style="grid-template-columns:repeat(2,minmax(0,1fr));">
+                        <button id="ai-start" class="m3-btn m3-filled-ok" type="button">START AI</button>
+                        <button id="ai-stop" class="m3-btn m3-filled-err" type="button" disabled>STOP AI</button>
+                    </div>
+                </div>
+                <div class="m3-page" id="oxd-page-cfg" style="display:none;">
+                    <div class="m3-card m3-toggle-row">
+                        <span style="font-weight:700;">FLASH MODE</span>
+                        <label class="m3-switch">
+                            <input id="p-flash-toggle" type="checkbox" ${bot.flashMode ? "checked" : ""}>
+                            <span class="m3-slider"></span>
+                        </label>
+                    </div>
+                    <div class="m3-section">Flash Balance &amp; Base</div>
+                    <div class="m3-card">
+                        <div class="m3-grid">
+                            <label class="m3-field">Flash Mode Balance
+                                <input id="dc-flash-bal" type="number" step="0.01" min="0" value="${bot.cfg.flashBalance}">
+                            </label>
                             <label class="m3-field">Basebet
                                 <input id="dc-basebet" type="number" step="0.00000001" min="0.00000001" value="${bot.cfg.baseBet}">
                             </label>
+                        </div>
+                    </div>
+                    <div class="m3-section">Chance Array, Random &amp; Min/Max</div>
+                    <div class="m3-card">
+                        <div class="m3-grid">
                             <label class="m3-field">Chance Fixed (%)
                                 <input id="dc-chance" type="number" step="0.01" min="0.01" max="98" value="${bot.cfg.chance}">
                             </label>
@@ -1499,12 +2059,67 @@ end`;
         updateLicenseBadge();
 
         const setVal = (id, v) => { const el = document.getElementById(id); if (el) el.value = v; };
+        setVal("ai-profile", bot.cfg.aiProfile);
         setVal("dc-condition", bot.cfg.conditionMode);
         setVal("dc-loss-act", bot.cfg.onLossAction);
         setVal("dc-loss-streak-type", bot.cfg.lossStreakType);
         setVal("dc-win-act", bot.cfg.onWinAction);
         setVal("dc-win-streak-type", bot.cfg.winStreakType);
         setVal("lua-script", bot.cfg.luaScript);
+
+        const bindAiLivePreview = () => {
+            ["ai-target", "ai-stoploss", "ai-base-pct", "ai-profile", "jp-enter", "jp-exit", "jp-lock-rolls"].forEach(id => {
+                const el = document.getElementById(id);
+                if (!el) return;
+                const evt = id === "ai-profile" ? "change" : "input";
+                el.addEventListener(evt, () => {
+                    bot.cfg.aiTargetProfit = Math.max(0, toNum(document.getElementById("ai-target").value, 25));
+                    bot.cfg.aiStopLoss = Math.max(0, toNum(document.getElementById("ai-stoploss").value, 25));
+                    bot.cfg.aiBasePct = clamp(toNum(document.getElementById("ai-base-pct").value, 0.12), 0.0001, 100);
+                    const prof = document.getElementById("ai-profile").value;
+                    bot.cfg.aiProfile = ["safe", "balanced", "aggro", "jackpot"].includes(prof) ? prof : "jackpot";
+                    bot.cfg.jpBufferEnterPct = Math.max(0, toNum(document.getElementById("jp-enter").value, 0.5));
+                    bot.cfg.jpBufferExitPct = Math.max(0.1, toNum(document.getElementById("jp-exit").value, 2.0));
+                    bot.cfg.jpLockRolls = Math.max(1, Math.floor(toNum(document.getElementById("jp-lock-rolls").value, 8)));
+                    bot.aiBaseBet = computeAiBaseBet();
+                    updateStatsDisplay();
+                });
+            });
+        };
+        bindAiLivePreview();
+
+        const syncModeButtons = () => {
+            document.querySelectorAll("#p-mode-bar .m3-mode-btn").forEach(btn => {
+                btn.classList.toggle("active", btn.getAttribute("data-mode") === bot.runMode);
+            });
+        };
+        syncModeButtons();
+
+        document.querySelectorAll("#p-mode-bar .m3-mode-btn").forEach(btn => {
+            btn.onclick = () => {
+                const mode = btn.getAttribute("data-mode");
+                if (!["config", "lua", "wager", "ai"].includes(mode)) return;
+                bot.runMode = mode;
+                syncModeButtons();
+                saveConfig(false);
+                updateStatsDisplay();
+                showToast("Mode: " + btn.textContent, "info");
+            };
+        });
+
+        const flashToggle = document.getElementById("p-flash-toggle");
+        if (flashToggle) {
+            flashToggle.onchange = () => {
+                bot.flashMode = Boolean(flashToggle.checked);
+                if (bot.flashMode) bot.flashBalance = Math.max(0, toNum(bot.cfg.flashBalance, 100));
+                if (!bot.isRunning) bot.aiBaseBet = computeAiBaseBet();
+                saveConfig(false);
+                setHeaderNote(bot.isRunning ? (bot.wagerMode ? `wager ${bot.cfg.wagerCap}x` : (bot.aiMode ? `ai ${bot.aiRegime}` : (bot.luaMode ? "lua pure" : ""))) : "");
+                toggleStartStop(bot.isRunning);
+                updateStatsDisplay();
+                showToast("Config updated", "info");
+            };
+        }
 
         const themeSel = document.getElementById("acc-theme");
         if (themeSel) {
@@ -1542,6 +2157,7 @@ end`;
 
         const tabs = [
             { btn: document.getElementById("oxd-tab-main"), page: document.getElementById("oxd-page-main") },
+            { btn: document.getElementById("oxd-tab-ai"), page: document.getElementById("oxd-page-ai") },
             { btn: document.getElementById("oxd-tab-cfg"), page: document.getElementById("oxd-page-cfg") },
             { btn: document.getElementById("oxd-tab-wager"), page: document.getElementById("oxd-page-wager") },
             { btn: document.getElementById("oxd-tab-lua"), page: document.getElementById("oxd-page-lua") },
@@ -1564,12 +2180,15 @@ end`;
                 bot.luaMode = false;
                 bot.luaEngine = null;
                 updateStatsDisplay();
-                showToast("Lua cleared -> JS mode", "info");
+                showToast("Lua empty -> Config mode", "info");
                 return;
             }
             try {
                 await initLuaScript(bot.cfg.luaScript);
                 bot.luaMode = true;
+                bot.runMode = "lua";
+                syncModeButtons();
+                saveConfig(false);
                 updateStatsDisplay();
                 showToast("Lua loaded", "ok");
             } catch (err) {
@@ -1588,9 +2207,11 @@ end`;
             if (luaArea) luaArea.value = "";
             bot.luaMode = false;
             bot.luaEngine = null;
+            bot.runMode = "config";
+            syncModeButtons();
             saveConfig(false);
             updateStatsDisplay();
-            showToast("Lua cleared -> JS mode", "info");
+            showToast("Lua cleared -> Config mode", "info");
         };
 
         const tokInput = document.getElementById("p-token");
@@ -1601,8 +2222,8 @@ end`;
         if (curSel) {
             curSel.onchange = async () => {
                 bot.selectedCurrency = curSel.value;
-                if (!hasActiveLicense()) {
-                    showToast("License required", "err");
+                if (!hasActiveLicenseForCurrentUser()) {
+                    showToast("License mismatch or missing", "err");
                     return;
                 }
                 await syncUserInfo();
@@ -1633,6 +2254,8 @@ end`;
         }
 
         document.getElementById("dc-save").onclick = () => {
+            bot.cfg.flashBalance = Math.max(0, toNum(document.getElementById("dc-flash-bal").value, 100));
+            bot.flashBalance = bot.cfg.flashBalance;
             bot.cfg.baseBet = Math.max(CONFIG.minStakeFloor, toNum(document.getElementById("dc-basebet").value, 0.0001));
             bot.cfg.chance = clamp(toNum(document.getElementById("dc-chance").value, 49.5), 0.01, 98);
             bot.cfg.randomChance = Boolean(document.getElementById("dc-rand-chance").checked);
@@ -1663,17 +2286,26 @@ end`;
         };
 
         const validateAndSync = async () => {
-            const ok = await verifyLicense();
-            if (!ok) {
+            const t = tokInput ? tokInput.value.trim() : "";
+            if (t.length >= 10) saveToken(t);
+            if (!getAuthToken()) {
                 bot.stakeUser = "";
                 bot.realBalance = 0;
                 updateStatsDisplay();
+                showToast("Missing API token", "err");
                 return false;
             }
-            const t = tokInput ? tokInput.value.trim() : "";
-            if (t.length >= 10) saveToken(t);
-            await syncUserInfo();
+            const user = await syncUserInfo();
+            if (!user || !bot.stakeUser) {
+                bot.stakeUser = "";
+                bot.realBalance = 0;
+                updateStatsDisplay();
+                showToast("Account sync failed", "err");
+                return false;
+            }
+            const ok = await verifyLicense({ requireSyncedUser: true });
             updateStatsDisplay();
+            if (!ok) return false;
             showToast("Validated & synced", "ok");
             return true;
         };
@@ -1681,57 +2313,132 @@ end`;
         document.getElementById("p-login").onclick = validateAndSync;
         document.getElementById("acc-sync-btn").onclick = validateAndSync;
         document.getElementById("acc-verify-lic").onclick = async () => {
-            const ok = await verifyLicense();
+            const ok = await verifyLicense({ requireSyncedUser: Boolean(bot.stakeUser) });
             if (ok) showToast("License valid", "ok");
         };
 
-        document.getElementById("wg-start").onclick = async () => {
+        const startAiSession = async () => {
             if (bot.isRunning && !bot.isPaused) {
                 showToast("Bot already running", "info");
                 return;
             }
-            const licOk = await verifyLicense();
-            if (!licOk) {
-                stopBotNow("license required");
-                return;
-            }
-            const t = tokInput ? tokInput.value.trim() : "";
-            if (t.length >= 10) saveToken(t);
-            if (!getAuthToken()) {
-                stopBotNow("missing token");
-                return;
-            }
-            await syncUserInfo();
+            if (!(await ensureSessionLicenseGuard())) return;
+            if (bot.flashMode) bot.flashBalance = Math.max(0, toNum(bot.cfg.flashBalance, 100));
 
-            bot.cfg.wagerBaseBet = Math.max(CONFIG.minStakeFloor, toNum(wgBaseEl ? wgBaseEl.value : bot.cfg.wagerBaseBet, 0.0001));
-            bot.cfg.wagerCap = Math.max(1, Math.min(20, Math.floor(toNum(wgCapEl ? wgCapEl.value : bot.cfg.wagerCap, CONFIG.defaultWagerCap))));
-            if (wgCapEl) wgCapEl.value = bot.cfg.wagerCap;
+            bot.cfg.aiTargetProfit = Math.max(0, toNum(document.getElementById("ai-target").value, 25));
+            bot.cfg.aiStopLoss = Math.max(0, toNum(document.getElementById("ai-stoploss").value, 25));
+            bot.cfg.aiBasePct = clamp(toNum(document.getElementById("ai-base-pct").value, 0.12), 0.0001, 100);
+            const prof = document.getElementById("ai-profile").value;
+            bot.cfg.aiProfile = ["safe", "balanced", "aggro", "jackpot"].includes(prof) ? prof : "jackpot";
+            bot.cfg.jpBufferEnterPct = Math.max(0, toNum(document.getElementById("jp-enter").value, 0.5));
+            bot.cfg.jpBufferExitPct = Math.max(0.1, toNum(document.getElementById("jp-exit").value, 2.0));
+            bot.cfg.jpLockRolls = Math.max(1, Math.floor(toNum(document.getElementById("jp-lock-rolls").value, 8)));
+            bot.runMode = "ai";
+            syncModeButtons();
             saveConfig(false);
 
             logQueue = [];
             const logBox = document.getElementById("p-logs");
             if (logBox) logBox.innerHTML = "";
 
+            const startBal = getActiveBalance();
+            bot.sessionStartBalance = startBal;
+            bot.runningPeakBalance = startBal;
             bot.stats = { rolls: 0, wins: 0, losses: 0, wagered: 0, profit: 0, rateHits: 0 };
             bot.seq = 0;
-            bot.wagerInFlight = 0;
-            bot.wagerMode = true;
+            bot.wagerMode = false;
             bot.luaMode = false;
-            bot.lastChance = CONFIG.wagerChance;
+            bot.aiMode = true;
+            bot.recentWindow = [];
+            bot.winStreak = 0;
+            bot.lossStreak = 0;
+            bot.maxWinStreak = 0;
+            bot.maxLossStreak = 0;
+            bot.maxProfit = 0;
+            bot.maxDrop = 0;
             bot.lastRoll = "-";
+            bot.jpRegime = "BUFFER";
+            bot.jpCooldownRolls = 0;
+            bot.jpLockRolls = 0;
+            bot.jpHoldCounter = 0;
+            bot.jpMissClimb = 1.0;
+            bot.jpIdx = { BUFFER: 0, HUNT: 0, LOCK: 0 };
+            bot.aiBaseBet = computeAiBaseBet();
+
+            if (bot.cfg.aiProfile === "jackpot") {
+                bot.aiRegime = "DIR·BUFFER";
+                bot.currentBet = Math.max(CONFIG.minStakeFloor, Number((bot.aiBaseBet * JP_REGIMES.BUFFER.mults[0]).toFixed(8)));
+                bot.lastChance = JP_REGIMES.BUFFER.chances[0];
+            } else {
+                bot.aiRegime = "AUTO";
+                bot.currentBet = bot.aiBaseBet;
+                bot.lastChance = bot.cfg.aiProfile === "safe" ? 62 : (bot.cfg.aiProfile === "aggro" ? 38 : 49.5);
+            }
+            bot.previousBet = bot.currentBet;
+            bot.cfg.conditionMode = "above";
+
+            bot.elapsedBeforePauseMs = 0;
             bot.startTime = Date.now();
             bot.isRunning = true;
             bot.isPaused = false;
             bot.isRateLimited = false;
             bot.rateLimitUntil = 0;
+            startTimerTick();
+            setHeaderNote(`ai ${bot.aiRegime}`);
+            toggleStartStop(true);
+            stepDice();
+        };
+
+        const startWagerSession = async () => {
+            if (bot.isRunning && !bot.isPaused) {
+                showToast("Bot already running", "info");
+                return;
+            }
+            if (!(await ensureSessionLicenseGuard())) return;
+            if (bot.flashMode) bot.flashBalance = Math.max(0, toNum(bot.cfg.flashBalance, 100));
+
+            bot.cfg.wagerBaseBet = Math.max(CONFIG.minStakeFloor, toNum(wgBaseEl ? wgBaseEl.value : bot.cfg.wagerBaseBet, 0.0001));
+            bot.cfg.wagerCap = Math.max(1, Math.min(20, Math.floor(toNum(wgCapEl ? wgCapEl.value : bot.cfg.wagerCap, CONFIG.defaultWagerCap))));
+            if (wgCapEl) wgCapEl.value = bot.cfg.wagerCap;
+            bot.runMode = "wager";
+            syncModeButtons();
+            saveConfig(false);
+
+            logQueue = [];
+            const logBox = document.getElementById("p-logs");
+            if (logBox) logBox.innerHTML = "";
+
+            const startBal = getActiveBalance();
+            bot.sessionStartBalance = startBal;
+            bot.runningPeakBalance = startBal;
+            bot.stats = { rolls: 0, wins: 0, losses: 0, wagered: 0, profit: 0, rateHits: 0 };
+            bot.seq = 0;
+            bot.wagerInFlight = 0;
+            bot.wagerMode = true;
+            bot.aiMode = false;
+            bot.luaMode = false;
+            bot.winStreak = 0;
+            bot.lossStreak = 0;
+            bot.maxWinStreak = 0;
+            bot.maxLossStreak = 0;
+            bot.lastChance = CONFIG.wagerChance;
+            bot.lastRoll = "-";
+            bot.elapsedBeforePauseMs = 0;
+            bot.startTime = Date.now();
+            bot.isRunning = true;
+            bot.isPaused = false;
+            bot.isRateLimited = false;
+            bot.rateLimitUntil = 0;
+            startTimerTick();
             setHeaderNote(`wager ${bot.cfg.wagerCap}x`);
             toggleStartStop(true);
             pumpWagerQueue();
         };
 
-        document.getElementById("wg-stop").onclick = () => {
-            stopBotNow("wager stopped");
-        };
+        document.getElementById("ai-start").onclick = startAiSession;
+        document.getElementById("ai-stop").onclick = () => stopBotNow("ai stopped");
+        document.getElementById("wg-start").onclick = startWagerSession;
+        document.getElementById("wg-stop").onclick = () => stopBotNow("wager stopped");
 
         document.getElementById("p-start").onclick = async () => {
             if (bot.isRunning && !bot.isPaused) {
@@ -1739,14 +2446,17 @@ end`;
                 showToast("Bot already start", "info");
                 return;
             }
-            const licOk = await verifyLicense();
-            if (!licOk) {
-                stopBotNow("license required");
+            if (bot.runMode === "wager") {
+                await startWagerSession();
                 return;
             }
-            const t = tokInput ? tokInput.value.trim() : "";
-            if (t.length >= 10) saveToken(t);
-            await syncUserInfo();
+            if (bot.runMode === "ai") {
+                await startAiSession();
+                return;
+            }
+
+            if (!(await ensureSessionLicenseGuard())) return;
+            if (bot.flashMode) bot.flashBalance = Math.max(0, toNum(bot.cfg.flashBalance, 100));
             if (luaArea) bot.cfg.luaScript = luaArea.value;
             saveConfig(false);
 
@@ -1754,9 +2464,13 @@ end`;
             const logBox = document.getElementById("p-logs");
             if (logBox) logBox.innerHTML = "";
 
+            const startBal = getActiveBalance();
+            bot.sessionStartBalance = startBal;
+            bot.runningPeakBalance = startBal;
             bot.stats = { rolls: 0, wins: 0, losses: 0, wagered: 0, profit: 0, rateHits: 0 };
             bot.luaPartialProfit = 0;
             bot.wagerMode = false;
+            bot.aiMode = false;
             bot.seq = 0;
             bot.winStreak = 0;
             bot.lossStreak = 0;
@@ -1771,7 +2485,11 @@ end`;
             bot.lastRoll = "-";
             bot.luaInfo = "";
 
-            if (bot.cfg.luaScript.trim()) {
+            if (bot.runMode === "lua") {
+                if (!bot.cfg.luaScript.trim()) {
+                    stopBotNow("lua script empty");
+                    return;
+                }
                 try {
                     await initLuaScript(bot.cfg.luaScript);
                     bot.luaMode = true;
@@ -1789,11 +2507,13 @@ end`;
             }
 
             bot.previousBet = bot.currentBet;
+            bot.elapsedBeforePauseMs = 0;
             bot.startTime = Date.now();
             bot.isRunning = true;
             bot.isPaused = false;
             bot.isRateLimited = false;
             bot.rateLimitUntil = 0;
+            startTimerTick();
             setHeaderNote(bot.luaMode ? "lua pure" : "");
             toggleStartStop(true);
             stepDice();
@@ -1802,13 +2522,21 @@ end`;
         document.getElementById("p-pause").onclick = () => {
             if (!bot.isRunning) return;
             bot.isPaused = !bot.isPaused;
-            if (bot.isPaused) setHeaderNote("paused", "warn");
-            else if (bot.wagerMode) {
-                setHeaderNote(`wager ${getWagerCap()}x`);
-                pumpWagerQueue();
+            if (bot.isPaused) {
+                bot.elapsedBeforePauseMs = getElapsedMs();
+                bot.startTime = 0;
+                stopTimerTick();
+                setHeaderNote("paused", "warn");
             } else {
-                setHeaderNote(bot.luaMode ? "lua pure" : "");
-                scheduleNextRoll(CONFIG.stepDelayMs);
+                bot.startTime = Date.now();
+                startTimerTick();
+                if (bot.wagerMode) {
+                    setHeaderNote(`wager ${bot.cfg.wagerCap}x`);
+                    pumpWagerQueue();
+                } else {
+                    setHeaderNote(bot.aiMode ? `ai ${bot.aiRegime}` : (bot.luaMode ? "lua pure" : ""));
+                    scheduleNextRoll(CONFIG.stepDelayMs);
+                }
             }
             toggleStartStop(true);
         };
@@ -1818,7 +2546,7 @@ end`;
         };
 
         updateStatsDisplay();
-        if (savedTok && hasActiveLicense()) {
+        if (savedTok && hasActiveLicenseForCurrentUser()) {
             syncUserInfo().then(updateStatsDisplay);
         }
     }
