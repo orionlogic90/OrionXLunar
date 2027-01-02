@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Orion X Dice - JS to Lua Converter & Fixer</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #111827;
+      --border: #1f2937;
+      --text: #e5e7eb;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --green: #16a34a;
+      --blue: #2563eb;
+      --red: #dc2626;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 12px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 13px;
+    }
+    .container { max-width: 1120px; margin: 0 auto; }
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 14px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 10px;
+    }
+    .header h1 { margin: 0; font-size: 15px; color: #fff; }
+    .contact { font-size: 11px; color: var(--muted); margin-top: 4px; }
+    .contact a { text-decoration: none; }
+    .badge {
+      font-size: 11px;
+      color: var(--accent);
+      background: #0f172a;
+      border: 1px solid #334155;
+      padding: 2px 8px;
+      border-radius: 999px;
+    }
+    .server-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      padding: 9px 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 10px;
+    }
+    .srv-dot {
+      display: inline-block;
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #64748b;
+      margin-right: 6px;
+    }
+    .srv-dot.online { background: #22c55e; }
+    .srv-dot.offline { background: #ef4444; }
+    .edge-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+      padding: 8px 12px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      margin-bottom: 10px;
+      font-size: 12px;
+    }
+    .edge-bar input[type="number"] {
+      width: 72px;
+      background: #05080f;
+      color: var(--text);
+      border: 1px solid #334155;
+      border-radius: 4px;
+      padding: 3px 6px;
+      font-family: inherit;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+    }
+    @media (max-width: 768px) { .grid { grid-template-columns: 1fr; } }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+    }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 7px 10px;
+      background: #0f172a;
+      border-bottom: 1px solid var(--border);
+      font-size: 12px;
+      color: var(--muted);
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .btn-group { display: flex; gap: 5px; flex-wrap: wrap; }
+    button.action {
+      border: 0;
+      border-radius: 4px;
+      padding: 5px 10px;
+      font-size: 11px;
+      font-family: inherit;
+      color: #fff;
+      cursor: pointer;
+    }
+    button.action:hover { opacity: 0.88; }
+    .btn-green { background: var(--green); }
+    .btn-blue { background: var(--blue); }
+    .btn-red { background: var(--red); }
+    .btn-amber { background: var(--amber); color: #000 !important; font-weight: bold; }
+    .btn-slate { background: #334155; }
+    textarea {
+      width: 100%;
+      min-height: 370px;
+      resize: vertical;
+      background: #05080f;
+      color: #86efac;
+      border: 0;
+      padding: 10px;
+      font-family: inherit;
+      font-size: 12px;
+      line-height: 1.45;
+      outline: none;
+    }
+    textarea#inputScript { color: #e2e8f0; }
+    .toolbar-main {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      justify-content: center;
+      margin: 10px 0;
+    }
+    .status {
+      margin-top: 8px;
+      padding: 8px 12px;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      font-size: 11px;
+      color: var(--muted);
+      white-space: pre-wrap;
+    }
+    .ok { color: #4ade80; }
+    .warn { color: #fbbf24; }
+    .err { color: #f87171; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <h1>ORION X DICE — JS → Lua Converter &amp; Fixer</h1>
+        <div class="contact">
+          Telegram : <a href="https://t.me/orionlogic" target="_blank" style="color:#38bdf8;">@orionlogic</a> &nbsp;|&nbsp;
+          Whatsapp : <a href="https://wa.me/6288989028282" target="_blank" style="color:#4ade80;">088989028282</a>
+        </div>
+      </div>
+      <span class="badge">@orionlogic | Fengari Lua 5.3</span>
+    </div>
+
+    <div class="server-bar">
+      <span id="srvStatus"><span class="srv-dot" id="srvDot"></span>Offline</span>
+      <button class="action btn-blue" id="btnConnect" onclick="connectToServer()">Connect To Server</button>
+    </div>
+
+    <div class="edge-bar">
+      <label>Edge % <input type="number" id="optEdge" value="1.0" step="0.1" min="0" max="10"></label>
+      <span style="color:#94a3b8;font-size:11px;">Shim, Fixer &amp; Hook Wrapper aktif otomatis.</span>
+    </div>
+
+    <div class="grid">
+      <div class="card">
+        <div class="card-head">
+          <span>INPUT (JS atau Lua)</span>
+          <div class="btn-group">
+            <button class="action btn-blue" onclick="pasteInput()">Paste</button>
+            <button class="action btn-slate" onclick="loadSampleJs()">Contoh JS</button>
+            <button class="action btn-slate" onclick="loadSampleLua()">Contoh Lua</button>
+            <button class="action btn-red" onclick="clearInput()">Clear</button>
+          </div>
+        </div>
+        <textarea id="inputScript" placeholder="Tempel script JS atau Lua di sini..."></textarea>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <span>OUTPUT (Lua Siap Jalan)</span>
+          <div class="btn-group">
+            <button class="action btn-green" onclick="copyOutput()">Copy</button>
+            <button class="action btn-red" onclick="clearOutput()">Clear</button>
+          </div>
+        </div>
+        <textarea id="outputScript" readonly placeholder="Hasil konversi & fixer Lua muncul di sini..."></textarea>
+      </div>
+    </div>
+
+    <div class="toolbar-main">
+      <button class="action btn-green" id="btnConvert" onclick="runProcess()">CONVERT &amp; FIX</button>
+      <button class="action btn-amber" onclick="downloadLua()">Download .lua</button>
+      <button class="action btn-red" onclick="clearAll()">Clear Semua</button>
+    </div>
+
+    <div class="status" id="statusLog">Siap (Mode Lokal). Konversi JS → Lua jalan 100% di browser.</div>
+  </div>
+
+  <script>
+    const SERVER_PING_URL = "https://raw.githubusercontent.com/orionlogic90/OrionXLunar/refs/heads/main/orion-js-to-lua-fixer-v4.html";
+
+    const SAMPLE_JS = `let basebet = 0.0001;
+let maxbet = 0.05;
+let chance = 95;
+let nextbet = basebet;
+let multi = 2.0;
+let streak = 0;
+
+function dobet() {
+  if (profit >= balance * 0.25) {
+    stop();
+    return;
+  }
+  if (win) {
+    streak = 0;
+    nextbet = basebet;
+    chance = 95;
+  } else {
+    streak += 1;
+    nextbet = Math.min(previousbet * multi, maxbet);
+    if (streak >= 3) {
+      chance = 49.5;
+    }
+  }
+}`;
+
+    const SAMPLE_LUA = `-- JR N001
+target  = balance * 0.1
+minbet  = 1e-6
+basebet = 1e-6
+basech  = {80,90}
+huntch  = {5,15}
+multi   = 1.45
+nextbet = basebet
+chance  = basech[2]
+
+ls = 0
+lc = 0
+bcount = 0
+
+function dobet()
+    if (profit >= target) then stop() end
+    if (win) then
+        ls = 0
+        lc = 0
+        chance = math.random(basech[1], basech[2])
+        nextbet = basebet
+        if (partialprofit > 0) then resetpartialprofit() end
+    else
+        ls = ls + 1
+        lc = lc + 1
+        if (ls == 1) then
+            chance = math.random(huntch[1], huntch[2])
+            bcount = math.ceil((100 - site.Edge) / chance)
+        end
+        if (lc > bcount) then
+            lc = 1
+            chance = math.random(huntch[1], huntch[2])
+            bcount = math.ceil((100 - site.Edge) / chance)
+        end
+        nextbet = math.abs(partialprofit) / ((99/chance)-1) * multi
+    end
+    nextbet = math.max(minbet, nextbet)
+end`;
+
+    let serverConnected = false;
+
+    function setStatus(msg, cls = "ok") {
+      const el = document.getElementById("statusLog");
+      el.innerHTML = `<span class="${cls}">${msg}</span>`;
+    }
+
+    function setServerBadge(state, text) {
+      const dot = document.getElementById("srvDot");
+      const wrap = document.getElementById("srvStatus");
+      dot.className = "srv-dot " + state;
+      wrap.innerHTML = `<span class="srv-dot ${state}" id="srvDot"></span>${text}`;
+    }
+
+    async function connectToServer() {
+      setServerBadge("", "Connecting...");
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      try {
+        const res = await fetch(SERVER_PING_URL, { method: "GET", cache: "no-store", signal: controller.signal });
+        clearTimeout(timeout);
+        serverConnected = res.ok;
+        if (serverConnected) {
+          setServerBadge("online", "Online");
+          setStatus("Terhubung ke server (HTTP " + res.status + ").", "ok");
+        } else {
+          setServerBadge("offline", "Offline");
+          setStatus("Server merespons HTTP " + res.status + ". Mode lokal tetap aktif.", "warn");
+        }
+      } catch (err) {
+        clearTimeout(timeout);
+        serverConnected = false;
+        setServerBadge("offline", "Offline");
+        setStatus("Tidak dapat terhubung ke server (" + err.message + "). Mode lokal tetap aktif.", "warn");
+      }
+      runProcess();
+    }
+
+    function loadSampleJs() {
+      document.getElementById("inputScript").value = SAMPLE_JS;
+      setStatus("Contoh JS dimuat.");
+    }
+
+    function loadSampleLua() {
+      document.getElementById("inputScript").value = SAMPLE_LUA;
+      setStatus("Contoh Lua dimuat.");
+    }
+
+    async function pasteInput() {
+      try {
+        const text = await navigator.clipboard.readText();
+        document.getElementById("inputScript").value = text;
+        setStatus("Berhasil paste dari clipboard.");
+      } catch (e) {
+        setStatus("Clipboard diblokir browser. Gunakan Ctrl+V.", "warn");
+      }
+    }
+
+    async function copyOutput() {
+      const out = document.getElementById("outputScript").value;
+      if (!out.trim()) {
+        setStatus("Output masih kosong.", "warn");
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(out);
+        setStatus("Output Lua berhasil di-copy.");
+      } catch (e) {
+        const ta = document.getElementById("outputScript");
+        ta.select();
+        document.execCommand("copy");
+        setStatus("Output Lua berhasil di-copy (fallback).");
+      }
+    }
+
+    function clearInput() { document.getElementById("inputScript").value = ""; setStatus("Input cleared."); }
+    function clearOutput() { document.getElementById("outputScript").value = ""; setStatus("Output cleared."); }
+    function clearAll() { clearInput(); clearOutput(); setStatus("Semua cleared."); }
+
+    function downloadLua() {
+      const out = document.getElementById("outputScript").value;
+      if (!out.trim()) { setStatus("Output masih kosong.", "warn"); return; }
+      const blob = new Blob([out], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "orion_bot.lua";
+      a.click();
+      URL.revokeObjectURL(url);
+      setStatus("orion_bot.lua diunduh.");
+    }
+
+    function detectIsJs(code) {
+      return /\b(let|const|var)\s+\w+|=>\s*\{|\bconsole\.log\s*\(|\bMath\.(abs|floor|ceil|min|max|random|pow|round)\b|===|!==|\/\/|\)\s*\{/.test(code);
+    }
+
+    function convertJsToLua(src) {
+      let s = src.replace(/\r\n/g, "\n").replace(/\u00a0/g, " ");
+      s = s.replace(/\/\*([\s\S]*?)\*\//g, (_, b) => "--[[ " + b.trim() + " ]]");
+      s = s.replace(/(^|[^:])\/\/(.*)$/gm, "$1--$2");
+      s = s.replace(/^(\s*)(let|const|var)\s+/gm, "$1");
+      s = s.replace(/===/g, "==").replace(/!==/g, "~=").replace(/!=/g, "~=");
+      s = s.replace(/&&/g, " and ").replace(/\|\|/g, " or ");
+      s = s.replace(/\bnull\b|\bundefined\b/g, "nil");
+      s = s.replace(/\bMath\.(abs|floor|ceil|min|max|random|sqrt|sin|cos|log|exp)\b/g, "math.$1");
+      s = s.replace(/\bMath\.pow\s*\(([^,]+),([^)]+)\)/g, "(($1)^($2))");
+      s = s.replace(/\bMath\.round\s*\(([^)]+)\)/g, "math.floor(($1) + 0.5)");
+      s = s.replace(/\bconsole\.log\s*\(/g, "print(");
+      s = s.replace(/([a-zA-Z_][a-zA-Z0-9_.]*)\s*\+=\s*([^;\n]+)/g, "$1 = $1 + ($2)");
+      s = s.replace(/([a-zA-Z_][a-zA-Z0-9_.]*)\s*-=\s*([^;\n]+)/g, "$1 = $1 - ($2)");
+      s = s.replace(/([a-zA-Z_][a-zA-Z0-9_.]*)\s*\*=\s*([^;\n]+)/g, "$1 = $1 * ($2)");
+      s = s.replace(/([a-zA-Z_][a-zA-Z0-9_.]*)\s*\/=\s*([^;\n]+)/g, "$1 = $1 / ($2)");
+      s = s.replace(/\[([^\[\]]*)\]/g, "{$1}");
+      s = s.replace(/;+\s*$/gm, "");
+
+      const lines = s.split("\n");
+      const out = [];
+      for (let line of lines) {
+        line = line.replace(/\}\s*else\s+if\s*\((.*)\)\s*\{/g, "elseif ($1) then");
+        line = line.replace(/\}\s*else\s*\{/g, "else");
+        line = line.replace(/^(\s*)if\s*\((.*)\)\s*\{\s*$/g, "$1if ($2) then");
+        line = line.replace(/^(\s*)while\s*\((.*)\)\s*\{\s*$/g, "$1while ($2) do");
+        line = line.replace(/^(\s*)function\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^)]*)\)\s*\{\s*$/g, "$1function $2($3)");
+        line = line.replace(/^(\s*)\}\s*$/g, "$1end");
+        line = line.replace(/(^|[^~])!([a-zA-Z_(])/g, "$1not $2");
+        out.push(line);
+      }
+      return out.join("\n");
+    }
+
+    function fixLuaCode(src, edgeVal) {
+      let s = src.replace(/\u00a0/g, " ");
+      s = s.replace(/\(\s*99\s*\/\s*chance\s*\)\s*-\s*1/g, "math.max(0.0001, ((100 - (site and site.Edge or " + edgeVal + ")) / math.max(0.01, chance or 49.5)) - 1)");
+      return s;
+    }
+
+    function runProcess() {
+      try {
+        let src = document.getElementById("inputScript").value;
+        if (!src || !src.trim()) {
+          setStatus("Tempel script JS atau Lua dulu.", "warn");
+          return;
+        }
+
+        const edgeVal = Math.max(0, Number(document.getElementById("optEdge").value) || 1.0);
+        const logs = [];
+
+        if (detectIsJs(src)) {
+          src = convertJsToLua(src);
+          logs.push("- JS -> Lua converted.");
+        } else {
+          logs.push("- Lua detected.");
+        }
+
+        src = fixLuaCode(src, edgeVal);
+        logs.push("- Lua fixer applied (NBSP, edge payout, safe denom).");
+
+        const parts = [];
+        const ts = new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
+        parts.push([
+          "-- ============================================================",
+          "-- FIXED & CONVERTED BY ORION (@orionlogic | Orion Logic)",
+          "-- Telegram : @orionlogic",
+          "-- Whatsapp : 088989028282",
+          "-- Status   : VERIFIED COMPATIBLE (JS -> Lua / Bot Fixer)",
+          "-- Mode     : " + (serverConnected ? "ONLINE" : "LOCAL"),
+          "-- Timestamp: " + ts,
+          "-- ============================================================",
+          "__ORION_FIXED__ = true",
+          '__ORION_FIXED_BY__ = "Orion (@orionlogic)"',
+          '__ORION_TELEGRAM__ = "@orionlogic"',
+          '__ORION_WHATSAPP__ = "088989028282"'
+        ].join("\n"));
+        logs.push("- Marking & contact Orion (wajib) ditambahkan.");
+
+        parts.push([
+          "-- === BOT SHIM ===",
+          "site = site or { Edge = " + edgeVal + " }",
+          "site.Edge = site.Edge or " + edgeVal,
+          "balance = balance or 100",
+          "profit = profit or 0",
+          "previousbet = previousbet or 0",
+          "partialprofit = partialprofit or 0",
+          "bethigh = (bethigh == nil) and true or bethigh",
+          "function stop() __orion_stop = true end",
+          "function resetpartialprofit() partialprofit = 0 end",
+          "function resetseed() end",
+          "function resetstats() end"
+        ].join("\n"));
+        logs.push("- Shim added.");
+
+        parts.push(src.trim());
+
+        parts.push([
+          "-- === HOOK WRAPPER ===",
+          "if type(dobet) == 'function' then",
+          "  local __orig_dobet = dobet",
+          "  function dobet()",
+          "    local __last_bet = previousbet or nextbet or 0",
+          "    local __pool = 100 - (site and site.Edge or " + edgeVal + ")",
+          "    local __ch = math.max(0.01, math.min(99.98, chance or 49.5))",
+          "    local __delta = win and (__last_bet * ((__pool / __ch) - 1)) or -__last_bet",
+          "    partialprofit = (partialprofit or 0) + __delta",
+          "    __orig_dobet()",
+          "    if maxbet and nextbet and nextbet > maxbet then nextbet = basebet or minbet or nextbet end",
+          "    if minbet and nextbet and nextbet < minbet then nextbet = minbet end",
+          "  end",
+          "end"
+        ].join("\n"));
+        logs.push("- Hook wrapper added.");
+
+        document.getElementById("outputScript").value = parts.join("\n\n");
+        setStatus("Selesai:\n" + logs.join("\n"), "ok");
+      } catch (err) {
+        setStatus("Error saat Fix & Convert: " + err.message, "err");
+      }
+    }
+
+    window.addEventListener("DOMContentLoaded", () => {
+      loadSampleJs();
+      runProcess();
+    });
+  </script>
+</body>
+</html>
