@@ -48,6 +48,12 @@
       "exp": "2027-01-09",
       "user": "Mboksabar",
       "maxDevices": 1
+    },
+    "bb086e7e5aee6d5c05be91f58397c9985f6be57c2611fd6bf7dedd5b39aba091": {
+      "active": true,
+      "exp": "2027-01-09",
+      "user": "Warisan99",
+      "maxDevices": 1
     }
   }
 }
