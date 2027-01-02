@@ -72,6 +72,12 @@
       "exp": "2027-01-09",
       "user": "Lhetto",
       "maxDevices": 1
+    },
+    "735c9d49a16bf4ed5ea3e0079d2cce61fd929e97c28d7292665d6532f292adff": {
+      "active": true,
+      "exp": "2027-02-01",
+      "user": "Lentera89",
+      "maxDevices": 2
     }
   }
 }
