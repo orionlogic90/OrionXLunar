@@ -66,6 +66,12 @@
       "exp": "2028-01-02",
       "user": "Duval10",
       "maxDevices": 2
+    },
+    "fc49bc97f0def6fc1a0c9c2f51ac1674baeb5a7307b1303ca18a247e7239f240": {
+      "active": true,
+      "exp": "2027-01-09",
+      "user": "Lhetto",
+      "maxDevices": 1
     }
   }
 }
