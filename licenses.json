@@ -60,6 +60,12 @@
       "exp": "2028-01-02",
       "user": "Jetcooled",
       "maxDevices": 1
+    },
+    "028049a2532c83e0f7ebb063b4100aaa6af5978a38be935b6de693a497c086cc": {
+      "active": true,
+      "exp": "2028-01-02",
+      "user": "Duval10",
+      "maxDevices": 2
     }
   }
 }
