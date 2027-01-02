@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2027-01-01",
+  "updatedAt": "2027-01-02",
   "hashes": {
     "c2dc6fcf5486b9a41fefe634ff6aebf413fb74c200b36e06e472843f487945b5": {
       "active": true,
@@ -35,6 +35,12 @@
       "active": true,
       "exp": "2027-01-08",
       "user": "Ekojogja",
+      "maxDevices": 1
+    },
+    "c9f5ae428a5f5ec768b8c68bca54a6d355b785ca172b56ef790dc0e42cbd8e63": {
+      "active": true,
+      "exp": "2027-01-09",
+      "user": "EMHU123",
       "maxDevices": 1
     }
   }
