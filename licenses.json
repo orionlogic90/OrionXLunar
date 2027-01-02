@@ -54,6 +54,12 @@
       "exp": "2027-01-09",
       "user": "Warisan99",
       "maxDevices": 1
+    },
+    "dba8a4fd6feb5dd14a209484da65c2bd5834b0614f8d0719ccef63d0835c063b": {
+      "active": true,
+      "exp": "2028-01-02",
+      "user": "Jetcooled",
+      "maxDevices": 1
     }
   }
 }
