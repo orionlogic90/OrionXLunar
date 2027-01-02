@@ -42,6 +42,12 @@
       "exp": "2027-01-03",
       "user": "EMHU123",
       "maxDevices": 1
+    },
+    "6b24a6414070521b1227c3defa937f3e53d9afb5e4af7fc84d182d8514d98378": {
+      "active": true,
+      "exp": "2027-01-09",
+      "user": "Mboksabar",
+      "maxDevices": 1
     }
   }
 }
